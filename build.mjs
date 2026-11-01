@@ -14,8 +14,8 @@ const EXPECTED = Object.freeze({
   pluginId: 'notepress',
   pluginName: 'NotePress',
   minAppVersion: '1.11.4',
-  markdownIt: '15.0.2',
-  katex: '0.19.0',
+  markdownIt: '15.0.3',
+  katex: '0.19.1',
   esbuild: '0.28.2',
 });
 const EXTERNALS = ['obsidian', 'electron', 'node:*'];
