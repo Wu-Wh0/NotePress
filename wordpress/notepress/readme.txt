@@ -33,6 +33,12 @@ An additional internal collector can fingerprint accepted native article state,
 terms and actual local image references. This is not exposed by the REST API,
 does not create trusted Markdown, and does not enable adoption or publishing.
 Unsupported source/owner records or remote/unknown image resources are rejected.
+Article-level guards reject native post updates, trash/untrash/delete and protected
+metadata writes for active/frozen or invalid NotePress owner records. Owner/source
+metadata cannot be written through native metadata APIs on ordinary posts.
+Paired article reads retain the author's original core permissions and report a
+read-only mode without claiming the article is unmanaged. No ownership writer,
+adoption API, resource/term/media protection or adoption-race lock is implemented.
 HTML is returned as stored, without executing
 shortcodes or applying display filters; clients must not treat it as trusted HTML.
 The home-URL hash is URL-bound, not a secret or globally unique installation identity:

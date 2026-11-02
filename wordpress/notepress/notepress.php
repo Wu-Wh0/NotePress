@@ -15,6 +15,8 @@ defined('ABSPATH') || exit;
 
 require_once __DIR__ . '/storage.php';
 require_once __DIR__ . '/snapshot.php';
+require_once __DIR__ . '/guards.php';
+Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {
     $result = Storage\install_schema();
@@ -42,7 +44,7 @@ function readable_post($request) {
     if (!$post || $post->post_type !== 'post' || !in_array($post->post_status, ['draft', 'publish'], true) || $post->post_password !== '') {
         return new \WP_Error('notepress_not_found', 'Supported post not found.', ['status' => 404]);
     }
-    if ((int) $post->post_author !== get_current_user_id() || !current_user_can('edit_post', $post->ID)) {
+    if ((int) $post->post_author !== get_current_user_id() || !Guards\can_edit_post($post->ID)) {
         return new \WP_Error('notepress_forbidden', 'Only your own editable posts are available.', ['status' => 403]);
     }
     return true;
@@ -91,7 +93,7 @@ function list_posts($request) {
     ]);
     $items = [];
     foreach ($query->posts as $post) {
-        if (current_user_can('edit_post', $post->ID)) {
+        if (Guards\can_edit_post($post->ID)) {
             $items[] = metadata($post);
         }
     }
@@ -110,7 +112,7 @@ function read_post($request) {
     $post = get_post((int) $request['id']);
     return [
         'site' => site_binding(), 'actor' => get_current_user_id(),
-        'mode' => 'unmanaged-read-only', 'management' => 'unavailable',
+        'mode' => 'paired-read-only', 'management' => 'unavailable',
         'public' => array_merge(metadata($post), [
             'html' => $post->post_content, 'excerpt' => $post->post_excerpt,
             'markdown' => null, 'markdown_status' => 'missing-trusted-source',

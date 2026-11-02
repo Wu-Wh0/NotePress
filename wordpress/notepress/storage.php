@@ -128,7 +128,7 @@ function authorize($site, $post) {
         throw new Failure('binding_forbidden', 403);
     }
     clean_post_cache((int) $post['ID']);
-    if (!current_user_can('edit_post', (int) $post['ID'])) {
+    if (!\NotePress\Guards\can_edit_post((int) $post['ID'])) {
         throw new Failure('binding_forbidden', 403);
     }
 }

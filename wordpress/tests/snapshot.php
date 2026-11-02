@@ -82,6 +82,28 @@ update_post_meta($post_id, '_notepress_test_run', $run);
 $owned = static function () use ($post_id, $run) {
     check(get_post_meta($post_id, '_notepress_test_run', true) === $run, 'owned_fixture_only');
 };
+$testonly_reserved_meta = static function ($key, $value, $append = false) use ($owned, $post_id) {
+    global $wpdb;
+    $owned();
+    $post = get_post($post_id);
+    check($post && $post->ID === $post_id && in_array($key, ['_notepress_owner', '_notepress_public_source'], true) &&
+        ($value === null || is_string($value)), 'testonly_reserved_meta_scope');
+    $select = $wpdb->prepare("SELECT meta_value FROM {$wpdb->postmeta} WHERE post_id=%d AND BINARY meta_key=%s ORDER BY meta_id", $post_id, $key);
+    $before = $wpdb->get_col($select);
+    check($wpdb->last_error === '', 'testonly_reserved_meta_read');
+    if (!$append) {
+        check($wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id=%d AND BINARY meta_key=%s", $post_id, $key)) === count($before), 'testonly_reserved_meta_remove');
+    }
+    if ($value !== null) {
+        check($wpdb->insert($wpdb->postmeta, ['post_id' => $post_id, 'meta_key' => $key, 'meta_value' => $value]) === 1, 'testonly_reserved_meta_insert');
+    }
+    wp_cache_delete($post_id, 'post_meta');
+    $expected = $append ? $before : [];
+    if ($value !== null) {
+        $expected[] = $value;
+    }
+    check($wpdb->get_col($select) === $expected && $wpdb->last_error === '', 'testonly_reserved_meta_readback');
+};
 $site = \NotePress\site_binding()['id'];
 $uploads = wp_upload_dir();
 check(!$uploads['error'], 'uploads_available');
@@ -179,25 +201,25 @@ file_put_contents($folder . '/source.png', png(3, 2, 90));
 check(read($site, $post_id)['fingerprint'] !== $baseline['fingerprint'], 'canonical_source_bytes');
 file_put_contents($folder . '/source.png', $source_bytes);
 $checks['fresh_term_relationship_alt_source_and_variant_bytes_change'] = true;
-update_post_meta($post_id, '_notepress_public_source', '{"schema":"future"}');
+$testonly_reserved_meta('_notepress_public_source', '{"schema":"future"}');
 rejected(read($site, $post_id), 'source_version_unavailable');
-delete_post_meta($post_id, '_notepress_public_source');
+$testonly_reserved_meta('_notepress_public_source', null);
 $record = ['schema' => 'np-owner-v1', 'writer' => 'notepress', 'epoch' => 1, 'state' => 'active'];
-update_post_meta($post_id, '_notepress_owner', wp_json_encode($record));
+$testonly_reserved_meta('_notepress_owner', wp_json_encode($record));
 $managed = read($site, $post_id);
 check(!is_wp_error($managed) && $managed['snapshot']->owner->managed && $managed['snapshot']->owner->epoch === 1, 'explicit_owner_record');
 $record['epoch'] = 2;
 $record['state'] = 'frozen';
-update_post_meta($post_id, '_notepress_owner', wp_json_encode($record));
+$testonly_reserved_meta('_notepress_owner', wp_json_encode($record));
 check(read($site, $post_id)['fingerprint'] !== $managed['fingerprint'], 'owner_epoch_state');
 $record['writer'] = 'unknown';
-update_post_meta($post_id, '_notepress_owner', wp_json_encode($record));
+$testonly_reserved_meta('_notepress_owner', wp_json_encode($record));
 rejected(read($site, $post_id), 'snapshot_owner_unavailable');
-delete_post_meta($post_id, '_notepress_owner');
-add_post_meta($post_id, '_notepress_owner', wp_json_encode(['schema' => 'np-owner-v1', 'writer' => 'notepress', 'epoch' => 1, 'state' => 'active']));
-add_post_meta($post_id, '_notepress_owner', '{}');
+$testonly_reserved_meta('_notepress_owner', null);
+$testonly_reserved_meta('_notepress_owner', wp_json_encode(['schema' => 'np-owner-v1', 'writer' => 'notepress', 'epoch' => 1, 'state' => 'active']), true);
+$testonly_reserved_meta('_notepress_owner', '{}', true);
 rejected(read($site, $post_id), 'snapshot_duplicate_meta');
-delete_post_meta($post_id, '_notepress_owner');
+$testonly_reserved_meta('_notepress_owner', null);
 $checks['owner_epoch_unknown_duplicate_and_source_marker_boundaries'] = true;
 $wpdb->update($wpdb->posts, ['post_password' => 'TESTONLY not a real password'], ['ID' => $post_id]);
 check(is_wp_error(read($site, $post_id)), 'password_rejected');

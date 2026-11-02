@@ -16,7 +16,7 @@ is WordPress 7.1.4 / PHP 8.3.36. Other versions are unverified.
 See [protocol](../docs/protocol.md) for the current read-only response contract.
 Activation, deactivation and uninstall do not adopt articles or delete their data.
 
-The next development slice adds internal text storage without opening write
+The current candidate includes internal text storage without opening write
 routes or changing the advertised read-only capabilities. Activation creates
 an empty InnoDB operations table; the private work CPT is hidden from REST/UI
 and export. Its text snapshots and internal row-only baseline are not an
@@ -35,3 +35,13 @@ rejects unknown source/owner markers and never adopts or publishes an article.
 Its canonical encoding, precise owner JSON contract and unsupported resource
 boundaries are documented in the protocol. Focused TESTONLY integration lives in
 `wordpress/tests/snapshot.php`; it does not run the storage suite.
+
+`guards.php` rejects native edits, protected metadata changes and lifecycle
+operations on ordinary posts with active/frozen or invalid NotePress ownership.
+The paired read/list API and internal storage still check the author's original
+core permissions through a narrow read context. Their read-only responses do
+not claim an article is unmanaged. No ownership writer or adoption API exists.
+Media/term/resource protection and adoption-race handling remain unimplemented;
+this is an article-level gate, not a cross-entry lock. The focused test
+`wordpress/tests/guards.php` creates new TESTONLY fixtures and distinguishes
+core REST dispatch from actual HTTP authentication and author UI acceptance.
