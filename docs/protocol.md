@@ -229,10 +229,47 @@ capability requirements, including contributor restrictions. The paired
 read/list handlers and internal Storage authorization use it; it is not an
 exemption for native post, metadata or lifecycle writes.
 
-These gates do not protect media, terms, resource indexes or arbitrary raw SQL,
+These article gates do not protect media, resource indexes or arbitrary raw SQL,
 and do not eliminate races with future adoption or cross-entry writes. No
 adoption/save/publish API, internal ownership writer or general write bypass
 is introduced. All existing advertised write/work/preview capabilities remain
 false. Focused core integration is in `wordpress/tests/guards.php`; its raw SQL
 owner fixtures simulate future internal ownership only on newly marked TESTONLY
 posts. It does not establish HTTP authentication, HTTPS or UI acceptance.
+
+## Referenced category and tag capability guards
+
+The same guard module denies `edit_term` and `delete_term` for `category` and
+`post_tag` resources referenced by an ordinary post with a recognized
+active/frozen owner or any present invalid owner record. It does not change
+`assign_term`, taxonomy-wide primitive capabilities or the advertised API flags.
+An unmanaged article can still share an existing protected category or tag.
+
+The lookup reads term/taxonomy identity, hierarchy and relationships directly
+from the database, then calls the strict owner parser for each potentially
+managed referring post. It does not inspect article bodies or build an index.
+Category checks include the target's descendant subtree, protecting a used
+category's ancestors from renaming, moving or deletion that would reparent
+children. Parent links use term IDs, not term-taxonomy IDs. Parent-chain and
+subtree validation together allow at most 128 distinct category nodes; at most
+512 distinct referring ordinary posts with owner markers are checked. Cycles,
+missing/ambiguous/shared identities, lookup errors and exceeded budgets deny
+the operation. Completely unmanaged referring posts do not consume that post
+budget. A fresh indexed owner-marker existence query skips traversal when no
+ordinary post has any owner record; an empty or malformed record is not absence.
+
+Core REST term update/delete and the standard single-edit, single-delete and
+AJAX quick-edit/delete paths check these object capabilities before writing.
+The standard term-list bulk delete instead checks a primitive capability, so
+`load-edit-tags.php` performs a separate preflight using the real core list
+table's `current_action()`. Every selected ID and its taxonomy are verified
+before any deletion; a protected or unverifiable item rejects the entire batch
+with 403. Unrelated batches keep the core path.
+
+This is not a lower-level `wp_update_term`/`wp_delete_term`/
+`wp_set_object_terms` veto or a cross-entry/adoption lock. Trusted PHP writes
+that bypass these capability/screen entry points remain outside the guarantee.
+Media protection, ownership writing, adoption and publication remain unavailable.
+`wordpress/tests/terms.php` uses new TESTONLY objects and minimal term-editor
+permissions. It separates real core capability/REST dispatch checks from a
+synthetic admin screen/list-table hook test; neither is HTTP/nonce or GUI acceptance.

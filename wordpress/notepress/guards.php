@@ -35,6 +35,10 @@ function can_edit_post($post_id) {
 
 function map_capabilities($caps, $cap, $actor, $args) {
     global $notepress_guard_edit_context;
+    if (in_array($cap, ['edit_term', 'delete_term'], true)) {
+        $term_id = (int) ($args[0] ?? 0);
+        return $term_id > 0 && protected_term($term_id) ? ['do_not_allow'] : $caps;
+    }
     if (!in_array($cap, ['edit_post', 'delete_post', 'add_post_meta', 'edit_post_meta', 'delete_post_meta'], true)) {
         return $caps;
     }
@@ -43,6 +47,136 @@ function map_capabilities($caps, $cap, $actor, $args) {
         return $caps;
     }
     return $post_id > 0 && protected_post($post_id) ? ['do_not_allow'] : $caps;
+}
+
+function protected_term($term_id) {
+    global $wpdb;
+    try {
+        if (!\NotePress\Snapshot\rows("SELECT 1 FROM {$wpdb->postmeta} m JOIN {$wpdb->posts} p ON p.ID=m.post_id
+            WHERE m.meta_key='_notepress_owner' AND p.post_type='post' LIMIT 1")) {
+            return false;
+        }
+        $nodes = [];
+        $lookup = static function ($id) use ($wpdb, &$nodes) {
+            if (isset($nodes[$id])) {
+                return $nodes[$id];
+            }
+            if (count($nodes) >= 128) {
+                throw new \RuntimeException('notepress_term_budget');
+            }
+            $rows = \NotePress\Snapshot\rows($wpdb->prepare(
+                "SELECT tt.term_id,tt.term_taxonomy_id,tt.taxonomy,tt.parent,t.term_id AS stored_term
+                FROM {$wpdb->term_taxonomy} tt LEFT JOIN {$wpdb->terms} t ON t.term_id=tt.term_id
+                WHERE tt.term_id=%d LIMIT 2", $id
+            ));
+            if (count($rows) !== 1 || $rows[0]['stored_term'] === null) {
+                throw new \RuntimeException('notepress_term_unavailable');
+            }
+            $row = $rows[0];
+            foreach (['term_id', 'term_taxonomy_id', 'parent'] as $key) {
+                $row[$key] = \NotePress\Snapshot\integer($row[$key]);
+            }
+            if ($row['term_id'] !== $id || $row['term_taxonomy_id'] < 1) {
+                throw new \RuntimeException('notepress_term_unavailable');
+            }
+            return $nodes[$id] = $row;
+        };
+        $root = $lookup($term_id);
+        if (!in_array($root['taxonomy'], ['category', 'post_tag'], true)) {
+            return false;
+        }
+        if ($root['taxonomy'] === 'category') {
+            $ancestors = [];
+            $ancestor = $root;
+            while (true) {
+                if ($ancestor['taxonomy'] !== 'category' || isset($ancestors[$ancestor['term_id']])) {
+                    return true;
+                }
+                $ancestors[$ancestor['term_id']] = true;
+                if ($ancestor['parent'] === 0) {
+                    break;
+                }
+                $ancestor = $lookup($ancestor['parent']);
+            }
+        } elseif ($root['parent'] !== 0) {
+            return true;
+        }
+        $pending = [$term_id];
+        $seen = [];
+        $taxonomies = [];
+        while ($pending) {
+            $id = array_shift($pending);
+            if (isset($seen[$id])) {
+                return true;
+            }
+            $row = $lookup($id);
+            if ($row['taxonomy'] !== $root['taxonomy']) {
+                return true;
+            }
+            $seen[$id] = true;
+            $taxonomies[] = $row['term_taxonomy_id'];
+            if ($root['taxonomy'] === 'category') {
+                $children = \NotePress\Snapshot\rows($wpdb->prepare(
+                    "SELECT term_id FROM {$wpdb->term_taxonomy} WHERE taxonomy='category' AND parent=%d ORDER BY term_id LIMIT 129", $id
+                ));
+                if (count($seen) + count($pending) + count($children) > 128) {
+                    return true;
+                }
+                foreach ($children as $child) {
+                    $pending[] = \NotePress\Snapshot\integer($child['term_id']);
+                }
+            }
+        }
+        $ids = implode(',', $taxonomies);
+        $posts = \NotePress\Snapshot\rows("SELECT DISTINCT p.ID FROM {$wpdb->term_relationships} tr
+            JOIN {$wpdb->posts} p ON p.ID=tr.object_id
+            JOIN {$wpdb->postmeta} m ON m.post_id=p.ID AND m.meta_key='_notepress_owner'
+            WHERE tr.term_taxonomy_id IN ($ids) AND p.post_type='post' ORDER BY p.ID LIMIT 513");
+        if (count($posts) > 512) {
+            return true;
+        }
+        foreach ($posts as $post) {
+            if (\NotePress\Snapshot\owner(\NotePress\Snapshot\integer($post['ID']))->managed) {
+                return true;
+            }
+        }
+        return false;
+    } catch (\Throwable $failure) {
+        return true;
+    }
+}
+
+function reject_bulk_term_delete() {
+    global $wpdb, $taxnow;
+    if (!in_array($taxnow, ['category', 'post_tag'], true)) {
+        return;
+    }
+    $taxonomy = get_taxonomy($taxnow);
+    if (!$taxonomy || !current_user_can($taxonomy->cap->manage_terms) || !current_user_can($taxonomy->cap->delete_terms)) {
+        return;
+    }
+    $blocked = false;
+    try {
+        if (_get_list_table('WP_Terms_List_Table')->current_action() !== 'bulk-delete') {
+            return;
+        }
+        foreach ((array) ($_REQUEST['delete_tags'] ?? []) as $value) {
+            $id = \NotePress\Snapshot\integer($value);
+            $rows = \NotePress\Snapshot\rows($wpdb->prepare(
+                "SELECT tt.taxonomy FROM {$wpdb->term_taxonomy} tt JOIN {$wpdb->terms} t ON t.term_id=tt.term_id
+                WHERE tt.term_id=%d LIMIT 2", $id
+            ));
+            if ($id < 1 || count($rows) !== 1 || $rows[0]['taxonomy'] !== $taxnow || protected_term($id)) {
+                $blocked = true;
+                break;
+            }
+        }
+    } catch (\Throwable $failure) {
+        $blocked = true;
+    }
+    if ($blocked) {
+        wp_die('NotePress is protecting a selected term or its state cannot be verified. No terms were deleted.', '', ['response' => 403]);
+    }
 }
 
 function reject_rest_update($prepared, $request) {
@@ -177,6 +311,7 @@ function reject_meta_delete_by_mid($check, $meta_id) {
 
 function register_hooks() {
     add_filter('map_meta_cap', __NAMESPACE__ . '\\map_capabilities', PHP_INT_MAX, 4);
+    add_action('load-edit-tags.php', __NAMESPACE__ . '\\reject_bulk_term_delete');
     add_filter('rest_pre_insert_post', __NAMESPACE__ . '\\reject_rest_update', PHP_INT_MAX, 2);
     add_filter('wp_insert_post_empty_content', __NAMESPACE__ . '\\reject_post_update', PHP_INT_MAX, 2);
     foreach (['pre_trash_post', 'pre_untrash_post', 'pre_delete_post'] as $hook) {

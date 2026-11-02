@@ -38,7 +38,12 @@ metadata writes for active/frozen or invalid NotePress owner records. Owner/sour
 metadata cannot be written through native metadata APIs on ordinary posts.
 Paired article reads retain the author's original core permissions and report a
 read-only mode without claiming the article is unmanaged. No ownership writer,
-adoption API, resource/term/media protection or adoption-race lock is implemented.
+adoption API, media protection or adoption-race lock is implemented.
+Referenced category/tag edit_term/delete_term capabilities are guarded, including
+category ancestors. Standard term-list bulk delete checks the entire selection
+before deleting; assignment and unrelated resource edits remain native.
+These bounded entry gates do not veto trusted-PHP taxonomy functions or provide
+cross-entry locks. Hierarchy/reference limits and exact scope are in the protocol.
 HTML is returned as stored, without executing
 shortcodes or applying display filters; clients must not treat it as trusted HTML.
 The home-URL hash is URL-bound, not a secret or globally unique installation identity:
