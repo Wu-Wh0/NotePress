@@ -11,6 +11,7 @@ const output = path.join(dist, 'notepress-wordpress.zip');
 const files = {};
 for (const [entry, source] of Object.entries({
   'notepress/notepress.php': 'wordpress/notepress/notepress.php',
+  'notepress/storage.php': 'wordpress/notepress/storage.php',
   'notepress/readme.txt': 'wordpress/notepress/readme.txt',
   'notepress/LICENSE': 'LICENSE',
 })) {

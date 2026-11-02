@@ -4,18 +4,21 @@
 
 ## Scope boundary
 
-- [ ] The change stays inside the product boundary documented in `README.md` (single author, desktop Obsidian, native WordPress REST only).
-- [ ] No custom WordPress plugin, browser approval step, external runtime or always-on bridge is introduced as an author requirement.
+- [ ] The change follows the direction in `README.md`: single author, one NotePress plugin on WordPress and one on desktop Obsidian.
+- [ ] No extra plugin, custom theme, second browser approval, CLI/SSH, Composer, Node/Astro, Python, WSL or always-on bridge is introduced as an author requirement.
 
 
 ## Verification
 
-State which layers were actually run, and which were not. Do not merge a result from another layer into this one.
+Check only what actually ran for this change; name skipped or inapplicable checks. Use focused checks where sufficient. Do not present one verification layer as another.
 
 - [ ] Reproduced a real defect before fixing it (bug fixes only)
 - [ ] `npm test`
-- [ ] `npm run build`
-- [ ] Layer not covered locally (name it): synthetic TLS / real WordPress HTTP / native Obsidian GUI / author click / hosted site / production theme
+- [ ] `npm run build` (Obsidian plugin and ZIP)
+- [ ] `npm run build:wordpress` (WordPress plugin ZIP)
+- [ ] Real WordPress core integration (name the exercised behavior)
+- [ ] Real HTTP authentication / native Obsidian GUI / WordPress UI / author click (name the layers actually exercised)
+- [ ] Not covered or inapplicable (name it): synthetic TLS / core integration / HTTP / UI / author click / hosted site / production theme
 
 Paste the actual command output or evidence path. New behavior without a matching test is not complete.
 
