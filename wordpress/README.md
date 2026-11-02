@@ -41,7 +41,15 @@ operations on ordinary posts with active/frozen or invalid NotePress ownership.
 The paired read/list API and internal storage still check the author's original
 core permissions through a narrow read context. Their read-only responses do
 not claim an article is unmanaged. No ownership writer or adoption API exists.
-Media/term/resource protection and adoption-race handling remain unimplemented;
+Media/resource indexes and adoption-race handling remain unimplemented;
 this is an article-level gate, not a cross-entry lock. The focused test
 `wordpress/tests/guards.php` creates new TESTONLY fixtures and distinguishes
 core REST dispatch from actual HTTP authentication and author UI acceptance.
+
+The guard also rejects category/tag `edit_term` and `delete_term` checks when
+managed/invalid articles reference the resource, including category ancestors.
+Standard term-list bulk deletion has an all-selected-items preflight. Assignment
+to an unmanaged article and unrelated resource edits remain native. These are
+bounded capability/screen gates, not trusted-PHP taxonomy function vetoes or
+adoption locks. Limits and exact entry points are in the protocol;
+`wordpress/tests/terms.php` provides the focused TESTONLY integration.
