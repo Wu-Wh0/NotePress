@@ -4,9 +4,11 @@
 
 在 Obsidian 中写作、本地预览，再发布到自己的 WordPress 博客。
 
-NotePress 是一个 Obsidian 桌面插件，通过 WordPress 原生 HTTPS REST API 发布文章。你点击发布，才会上传当前文章及其引用的本地图片；编辑和预览不会上传内容。不需要额外安装 WordPress 插件、独立运行时，也不需要切到浏览器再次批准。
+已发布的 **0.2.0** 是一个 Obsidian 桌面插件，通过 WordPress 原生 HTTPS REST API 发布文章。你点击发布，才会上传当前文章及其引用的本地图片；编辑和预览不会上传内容。此版本不需要额外安装 WordPress 插件、独立运行时，也不需要切到浏览器再次批准。
 
-> 安装请以 [Releases 中已发布的版本](https://github.com/Wu-Wh0/Wh0-0-Blog/releases)为准。NotePress 0.2.0 使用新 ID `notepress`。如果已安装 0.1.0（`wordpress-publisher`），请先阅读迁移说明。
+> 安装请以 [Releases 中已发布的版本](https://github.com/Wu-Wh0/NotePress/releases)为准。仓库当前为私有，源码和发行下载仅对有权 GitHub 账号开放。NotePress 0.2.0 使用新 ID `notepress`。如果已安装 0.1.0（`wordpress-publisher`），请先阅读迁移说明。
+
+开发方向已转为 WordPress 与 Obsidian 配对插件，共享 Markdown 工作稿。首个 WordPress 源码切片仅提供需鉴权的能力查询、文章列表和读取；共享工作稿保存、导入交接、可信服务端预览及发布尚未实现。下方使用说明针对已发布的 0.2.0，双端方向见[开发](#开发)。
 
 [安装](#安装) · [首次发布](#首次发布) · [从 0.1.0 升级](#从-010-升级) · [支持的内容](#支持的内容) · [开发](#开发)
 
@@ -18,7 +20,7 @@ NotePress 是一个 Obsidian 桌面插件，通过 WordPress 原生 HTTPS REST A
 - 通过明确确认，恢复已发布笔记改名或移动后的文章关联。
 - 简体中文和英文界面，以及可选的本地预览 CSS。
 
-NotePress 不是双向同步工具。文章以 Obsidian 笔记为源，预览也不会逐像素复刻所有 WordPress 主题。
+0.2.0 不是双向同步工具。文章以 Obsidian 笔记为源，预览也不会逐像素复刻所有 WordPress 主题。此版本不能覆盖站点 Markdown 工作台保护的文章。
 
 ## 使用条件
 
@@ -30,21 +32,15 @@ NotePress 不是双向同步工具。文章以 Obsidian 笔记为源，预览也
 
 ## 安装
 
-### 使用 BRAT
-
-安装已发布的 NotePress 版本：
-
-1. 在 Obsidian 社区插件市场安装并启用 [BRAT](https://github.com/TfTHacker/obsidian42-brat)。
-2. 在 BRAT 设置中添加仓库 `Wu-Wh0/Wh0-0-Blog`，选择已发布的 NotePress 版本。
-3. 在「设置 → 第三方插件」中启用 NotePress。
-
-仓库已公开，正常下载不需要 GitHub token。初期建议手动检查更新，升级前阅读发布说明。如果已经安装 0.1.0，请先迁移，不要直接并排安装两个版本。
-
 ### 手动安装
 
-1. 从 NotePress [发布页](https://github.com/Wu-Wh0/Wh0-0-Blog/releases)下载 `notepress.zip`，或分别下载 `main.js`、`manifest.json`、`styles.css`。
+1. 使用有权 GitHub 账号登录，从 NotePress [发布页](https://github.com/Wu-Wh0/NotePress/releases)下载 `notepress.zip`，或分别下载 `main.js`、`manifest.json`、`styles.css`。
 2. 将三个文件直接放到 `<Vault>/.obsidian/plugins/notepress/`，解压后不要多套一层文件夹。若使用自定义 Obsidian 配置目录，请用该目录替换 `.obsidian`。
 3. 重启 Obsidian，在「设置 → 第三方插件」中启用 NotePress。
+
+### 已发布插件的可选 BRAT 安装
+
+如果已使用 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，仓库填写 `Wu-Wh0/NotePress`。BRAT 下载同样受私有仓库访问权限限制；无法访问时使用手动安装。不要将 GitHub token 填进 NotePress 设置。BRAT 是可选工具，不是配对产品的使用前提。升级前阅读发布说明，0.1.0 先迁移，不要同时启用两个版本。
 
 ## 首次发布
 
@@ -126,7 +122,13 @@ WordPress 原生 REST 不提供原子事务或比较后写入保证。远端修�
 
 ## 开发
 
-在各操作系统中分别安装锁定依赖，再测试和构建：
+产品方向是在 WordPress 与桌面 Obsidian 各安装一个 NotePress 插件，同一仓库维护，分别生成安装包。目标是通过明确交接工作稿、冲突检测和作者发布维护同一文章 ID；普通作者不需要其他社区插件、自定义主题、CLI/SSH、Composer、Node/Astro、Python、WSL 或额外常驻桥接。
+
+`wordpress/notepress/` 当前是只读实现：需鉴权的能力查询、作者自己的普通文章分页列表和选中文章读取。它没有 Markdown 编辑器、共享工作稿写入、媒体写入或发布路由，Obsidian 客户端也尚未接入此协议。已实现合同见 [docs/protocol.md](docs/protocol.md)。开发版 WordPress ZIP 不代表完整配对发行；缺少或不兼容服务端时，不能静默退回旧正文覆盖。
+
+运行 `npm run build:wordpress` 生成 `dist/notepress-wordpress.zip`，仅用于隔离测试站。[插件说明](wordpress/notepress/readme.txt)记录实测环境与安装边界。
+
+现有 Obsidian 插件在各操作系统中分别安装锁定依赖，再测试和构建：
 
 ```bash
 npm ci --ignore-scripts --no-audit --no-fund
@@ -134,7 +136,7 @@ npm test
 npm run build
 ```
 
-安装 ZIP 只含三个插件安装文件；KaTeX 字体嵌入 bundle，Obsidian API 和 Node 内置模块由宿主提供。
+该安装 ZIP 只含三个插件安装文件；KaTeX 字体嵌入 bundle，Obsidian API 和 Node 内置模块由宿主提供。这些检查本身不代表配对产品通过。
 
 测试需要支持 `node:test` 的 Node.js、Git，以及供本地 TLS 夹具使用的 OpenSSL。`OPENSSL_BIN` 可指定 OpenSSL，`WORDPRESS_TEST_SCRATCH` 可指定网络夹具目录；其他临时夹具使用 `TMPDIR` 或平台临时目录。不要提交依赖、证书、数据库、凭据、生成安装包或私有验收资料。
 
@@ -142,7 +144,7 @@ npm run build
 
 发布标签使用 `0.2.0` 这样的裸数字语义版本，不带 `v`。标签必须与 package、lock、manifest 版本一致，且对应提交可从 `main` 到达。保留已有 0.1.0，不复用标签覆盖版本。
 
-工作流只准备 GitHub Draft，拒绝覆盖已有发布。它会下载并逐字节核对三个安装文件、`notepress.zip` 和 `SHA256SUMS.txt`，由维护者审核后单独发布。具体清单见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+现有 Obsidian 工作流只准备 GitHub Draft，拒绝覆盖已有发布。它会下载并逐字节核对三个安装文件、`notepress.zip` 和 `SHA256SUMS.txt`，尚未发行 WordPress 包，由维护者审核后单独发布。配对发行前须扩展为两端安装包及其验证，补齐许可声明与对应源码。具体清单见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 依赖升级需同步 `build.mjs` 中 `EXPECTED.markdownIt`、`EXPECTED.katex`、`EXPECTED.esbuild` 与 package/lock 的批准版本，不能削弱锁定检查。插件版本变更还需同步 `EXPECTED.packageVersion`、package、lock 的两处版本、manifest 和 `versions.json`。
 
@@ -157,3 +159,7 @@ npm run build
 协作与验证层次见 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题按 [SECURITY.md](SECURITY.md) 私下报告，不放进公开 issue。
 
 自动化测试覆盖合成 TLS、真实磁盘持久化及使用合成远端响应的完整模块组合，不代替原生 GUI、真实 WordPress HTTP、站点主题或作者确认的验收。
+
+## 许可证
+
+本仓库开发源码采用 GNU 通用公共许可证第 3 版或（由你选择）任何后续版本（`GPL-3.0-or-later`），不提供担保，完整条款见 [LICENSE](LICENSE)。此次添加不改写历史发行资产。第三方组件保留各自的许可证与版权声明，产品许可证不会取代它们。当前直接依赖见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

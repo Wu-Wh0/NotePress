@@ -4,9 +4,11 @@ English | [简体中文](README.zh-CN.md)
 
 Write in Obsidian, preview locally, and publish to your WordPress blog without leaving your vault.
 
-NotePress is a desktop Obsidian plugin that uses WordPress's native HTTPS REST API. Your explicit publish click authorizes the selected article and its referenced local images. Editing and previewing never upload content. You do not need a custom WordPress plugin, an external runtime, or a second browser approval step.
+The published **0.2.0** release is a desktop Obsidian plugin that uses WordPress's native HTTPS REST API. Your explicit publish click authorizes the selected article and its referenced local images. Editing and previewing never upload content. This release does not require a custom WordPress plugin, an external runtime, or a second browser approval step.
 
-> Use [published releases](https://github.com/Wu-Wh0/Wh0-0-Blog/releases) for installable packages. NotePress 0.2.0 uses the new `notepress` ID. If you have version 0.1.0 (`wordpress-publisher`), read the migration section before installing it.
+> Use [published releases](https://github.com/Wu-Wh0/NotePress/releases) for installable packages. The repository is currently private; source and release downloads require an authorized GitHub account. NotePress 0.2.0 uses the new `notepress` ID. If you have version 0.1.0 (`wordpress-publisher`), read the migration section before installing it.
+
+Development is moving toward paired WordPress and Obsidian plugins sharing a Markdown working draft. The first WordPress source slice provides authenticated capability discovery, article listing and article reading only. Shared draft saving, import/handoff, trusted server preview and publishing are not implemented. The instructions below describe the published 0.2.0 Obsidian release; see [Development](#development) for the new direction.
 
 [Installation](#installation) · [First publish](#first-publish) · [Upgrading from 0.1.0](#upgrading-from-010) · [Supported content](#supported-content) · [Development](#development)
 
@@ -18,7 +20,7 @@ NotePress is a desktop Obsidian plugin that uses WordPress's native HTTPS REST A
 - Explicit association recovery after a published note is renamed or moved.
 - Simplified Chinese and English interface options, plus optional local preview CSS.
 
-NotePress is not a two-way sync tool. Your Obsidian note remains the source of the article, and the preview does not reproduce every WordPress theme pixel for pixel.
+Release 0.2.0 is not a two-way sync tool. Your Obsidian note remains the source of the article, and the preview does not reproduce every WordPress theme pixel for pixel. It cannot overwrite articles protected by a site's Markdown workbench.
 
 ## Requirements
 
@@ -30,21 +32,15 @@ The plugin is not currently listed in the Obsidian community marketplace.
 
 ## Installation
 
-### With BRAT
-
-To install a published NotePress version:
-
-1. Install and enable [BRAT](https://github.com/TfTHacker/obsidian42-brat) from the Obsidian community marketplace.
-2. In BRAT settings, add the repository `Wu-Wh0/Wh0-0-Blog` and select the published NotePress version.
-3. Enable NotePress in **Settings → Community plugins**.
-
-The repository is public, so normal downloads do not require a GitHub token. Start with manual update checks; review release notes before upgrading. If you already use version 0.1.0, migrate first rather than installing a second copy alongside it.
-
 ### Manual installation
 
-1. Download `notepress.zip` from the NotePress [release](https://github.com/Wu-Wh0/Wh0-0-Blog/releases), or download `main.js`, `manifest.json`, and `styles.css` separately.
+1. Sign in with an authorized GitHub account and download `notepress.zip` from the NotePress [release](https://github.com/Wu-Wh0/NotePress/releases), or download `main.js`, `manifest.json`, and `styles.css` separately.
 2. Put those three files directly in `<vault>/.obsidian/plugins/notepress/`. Do not leave an extra nested directory after extracting the ZIP. If you use a custom Obsidian configuration directory, replace `.obsidian` with that directory.
 3. Restart Obsidian and enable NotePress in **Settings → Community plugins**.
+
+### Optional BRAT installation for the released plugin
+
+If you already use [BRAT](https://github.com/TfTHacker/obsidian42-brat), the repository is `Wu-Wh0/NotePress`. Private repository access also applies to BRAT downloads; use manual installation if that access is unavailable. Never put a GitHub token in NotePress settings. BRAT is optional and is not a requirement for the paired product. Review release notes before upgrading, and migrate 0.1.0 first rather than enabling both copies.
 
 ## First publish
 
@@ -126,7 +122,13 @@ WordPress native REST has no atomic transaction or compare-and-swap guarantee. A
 
 ## Development
 
-Install locked dependencies separately on each operating system with `npm ci --ignore-scripts --no-audit --no-fund`, then run `npm test` and `npm run build`. The deterministic install ZIP contains only the three installation files. KaTeX fonts are embedded in the bundle; Obsidian and Node built-ins remain host-provided.
+The product direction is one NotePress plugin on WordPress and one on desktop Obsidian, maintained in this repository and distributed as separate install packages. The intended workflow uses explicit draft handoff, conflict detection and author publishing while preserving the same post ID. Ordinary authors will not need another community plugin, a custom theme, CLI/SSH, Composer, Node/Astro, Python, WSL or a persistent bridge.
+
+The WordPress source in `wordpress/notepress/` is an early read-only implementation: authenticated capabilities, a paginated list of the author's ordinary posts and selected-article reads. It has no Markdown editor, shared draft writes, media writes or publication routes. The Obsidian client is not yet connected to this protocol. See [docs/protocol.md](docs/protocol.md) for the implemented contract. A development WordPress ZIP is not a complete paired release, and missing or incompatible server support must never trigger a silent fallback to old body overwrites.
+
+Build the WordPress candidate with `npm run build:wordpress`; `dist/notepress-wordpress.zip` is for an isolated test site only. Its [plugin readme](wordpress/notepress/readme.txt) records the tested environment and installation boundary.
+
+For the existing Obsidian plugin, install locked dependencies separately on each operating system with `npm ci --ignore-scripts --no-audit --no-fund`, then run `npm test` and `npm run build`. Its deterministic install ZIP contains only the three installation files. KaTeX fonts are embedded in the bundle; Obsidian and Node built-ins remain host-provided. These checks alone do not verify the paired product.
 
 Tests require Node.js with `node:test`, Git for checkout-attribute verification and OpenSSL for loopback TLS fixtures. `OPENSSL_BIN` can select OpenSSL; `WORDPRESS_TEST_SCRATCH` can select transport fixture storage; other disposable fixtures use `TMPDIR` or the platform temporary directory. Do not commit dependencies, certificates, databases, credentials, generated install files or private runtime evidence.
 
@@ -134,7 +136,7 @@ Tests require Node.js with `node:test`, Git for checkout-attribute verification 
 
 Future release tags use bare numeric semantic versions such as `0.2.0`—no `v` prefix. The workflow requires the tag to match `package.json`, both version fields in `package-lock.json`, and `manifest.json`, and refuses tags whose commit is not reachable from `main`. The existing `0.1.0` release is retained; reusing that tag fails closed whether its release is a draft or already published.
 
-The workflow prepares a GitHub Draft only and refuses to overwrite an existing release. It verifies the three installation files, `notepress.zip`, and `SHA256SUMS.txt` by download and byte comparison. A maintainer reviews and publishes the Draft separately. See [CONTRIBUTING.md](CONTRIBUTING.md) for the release checklist.
+The existing Obsidian workflow prepares a GitHub Draft only and refuses to overwrite an existing release. It verifies the three installation files, `notepress.zip`, and `SHA256SUMS.txt` by download and byte comparison. It does not yet release the WordPress package. A maintainer reviews and publishes the Draft separately. A paired release must first extend packaging and verification to both plugins, including license notices and corresponding source. See [CONTRIBUTING.md](CONTRIBUTING.md) for the release checklist.
 
 Dependabot dependency PRs must keep `build.mjs`'s exact `EXPECTED.markdownIt`, `EXPECTED.katex` and `EXPECTED.esbuild` pins synchronized with the approved exact versions in `package.json` and `package-lock.json`; do not weaken the build's pin checks. When changing the plugin version, also synchronize `EXPECTED.packageVersion`, `package.json`, both package-lock version fields, `manifest.json` and `versions.json` before release.
 
@@ -149,3 +151,7 @@ Dependabot dependency PRs must keep `build.mjs`'s exact `EXPECTED.markdownIt`, `
 Contributions, verification layers and the pull request checklist are in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go through [SECURITY.md](SECURITY.md) instead of public issues.
 
 Automated evidence covers synthetic TLS, real disk persistence and an assembled controller/renderer/publisher/store with synthetic remote responses. It does not replace native GUI acceptance, real WordPress HTTP integration, hosted checks or author approval.
+
+## License
+
+The development source in this repository is licensed under the GNU General Public License, version 3 or (at your option) any later version (`GPL-3.0-or-later`), without warranty. See [LICENSE](LICENSE) for the full terms. This addition does not update historical release assets. Third-party components retain their own licenses and copyright notices; the product license does not replace them. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the current direct dependencies.

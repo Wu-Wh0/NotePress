@@ -6,3 +6,8 @@
 /build.mjs text eol=lf
 /styles.css text eol=lf
 /README.md text eol=lf
+/wordpress/** text eol=lf
+/tools/** text eol=lf
+/docs/** text eol=lf
+/LICENSE text eol=lf
+/THIRD_PARTY_NOTICES.md text eol=lf
