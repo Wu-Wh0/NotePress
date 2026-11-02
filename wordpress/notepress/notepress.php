@@ -1,0 +1,133 @@
+<?php
+/**
+ * Plugin Name: NotePress
+ * Description: Read-only discovery for the NotePress paired-plugin development candidate.
+ * Version: 0.2.0
+ * Requires at least: 7.1.4
+ * Requires PHP: 8.3
+ * License: GPL-3.0-or-later
+ * Text Domain: notepress
+ */
+
+namespace NotePress;
+
+defined('ABSPATH') || exit;
+
+function authenticate() {
+    if (!is_user_logged_in()) {
+        return new \WP_Error('notepress_authentication_required', 'Authentication required.', ['status' => 401]);
+    }
+    if (!current_user_can('edit_posts')) {
+        return new \WP_Error('notepress_forbidden', 'Post editing capability required.', ['status' => 403]);
+    }
+    return true;
+}
+
+function readable_post($request) {
+    $authenticated = authenticate();
+    if (is_wp_error($authenticated)) {
+        return $authenticated;
+    }
+    $post = get_post((int) $request['id']);
+    if (!$post || $post->post_type !== 'post' || !in_array($post->post_status, ['draft', 'publish'], true) || $post->post_password !== '') {
+        return new \WP_Error('notepress_not_found', 'Supported post not found.', ['status' => 404]);
+    }
+    if ((int) $post->post_author !== get_current_user_id() || !current_user_can('edit_post', $post->ID)) {
+        return new \WP_Error('notepress_forbidden', 'Only your own editable posts are available.', ['status' => 403]);
+    }
+    return true;
+}
+
+function site_binding() {
+    $home = home_url('/');
+    return ['id' => 'np-home-sha256:' . hash('sha256', $home), 'home_url' => $home, 'kind' => 'home-url-bound'];
+}
+
+function metadata($post) {
+    return [
+        'id' => (int) $post->ID,
+        'type' => 'post',
+        'status' => $post->post_status,
+        'owner' => (int) $post->post_author,
+        'title' => $post->post_title,
+        'modified_gmt' => $post->post_modified_gmt,
+        'link' => get_permalink($post),
+    ];
+}
+
+function capabilities() {
+    return [
+        'protocol' => ['version' => '1-readonly-candidate', 'mode' => 'paired-read-only'],
+        'plugin_version' => '0.2.0',
+        'tested_baseline' => ['wordpress' => '7.1.4', 'php' => '8.3.36'],
+        'site' => site_binding(),
+        'actor' => get_current_user_id(),
+        'features' => [
+            'list_posts' => true, 'read_post' => true, 'trusted_markdown' => false,
+            'work_read' => false, 'save_work' => false, 'import' => false,
+            'preview' => false, 'preview_receipt' => false, 'publish' => false, 'media_write' => false,
+        ],
+        'versions' => ['fingerprint' => null, 'content' => null, 'render' => null],
+    ];
+}
+
+function list_posts($request) {
+    $statuses = current_user_can('edit_published_posts') ? ['draft', 'publish'] : ['draft'];
+    $query = new \WP_Query([
+        'post_type' => 'post', 'post_status' => $statuses, 'author' => get_current_user_id(),
+        'has_password' => false, 'posts_per_page' => (int) $request['per_page'],
+        'paged' => (int) $request['page'], 'orderby' => 'ID', 'order' => 'ASC',
+        'ignore_sticky_posts' => true,
+    ]);
+    $items = [];
+    foreach ($query->posts as $post) {
+        if (current_user_can('edit_post', $post->ID)) {
+            $items[] = metadata($post);
+        }
+    }
+    return new \WP_REST_Response([
+        'site' => site_binding(), 'actor' => get_current_user_id(), 'items' => $items,
+        'page' => (int) $request['page'], 'per_page' => (int) $request['per_page'],
+        'total' => (int) $query->found_posts, 'total_pages' => (int) $query->max_num_pages,
+    ]);
+}
+
+function read_post($request) {
+    $allowed = readable_post($request);
+    if (is_wp_error($allowed)) {
+        return $allowed;
+    }
+    $post = get_post((int) $request['id']);
+    return [
+        'site' => site_binding(), 'actor' => get_current_user_id(),
+        'mode' => 'unmanaged-read-only', 'management' => 'unavailable',
+        'public' => array_merge(metadata($post), [
+            'html' => $post->post_content, 'excerpt' => $post->post_excerpt,
+            'markdown' => null, 'markdown_status' => 'missing-trusted-source',
+            'fingerprint' => null, 'fingerprint_status' => 'unavailable',
+        ]),
+        'work' => null, 'work_status' => 'unavailable',
+        'revision' => null, 'public_base' => null,
+        'preview_receipt' => null, 'render_version' => null,
+    ];
+}
+
+add_action('rest_api_init', static function () {
+    register_rest_route('notepress/v1', '/capabilities', [
+        'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\capabilities',
+        'permission_callback' => __NAMESPACE__ . '\\authenticate',
+    ]);
+    register_rest_route('notepress/v1', '/posts', [
+        'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\list_posts',
+        'permission_callback' => __NAMESPACE__ . '\\authenticate',
+        'args' => [
+            'page' => ['type' => 'integer', 'minimum' => 1, 'default' => 1],
+            'per_page' => ['type' => 'integer', 'minimum' => 1, 'maximum' => 100, 'default' => 20],
+        ],
+    ]);
+    register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)', [
+        'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\read_post',
+        'permission_callback' => __NAMESPACE__ . '\\readable_post',
+        'args' => ['id' => ['type' => 'integer', 'minimum' => 1]],
+    ]);
+});

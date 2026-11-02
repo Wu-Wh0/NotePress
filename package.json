@@ -2,10 +2,12 @@
   "name": "obsidian-notepress",
   "version": "0.2.0",
   "private": true,
-  "description": "Desktop Obsidian publishing through native WordPress REST; no custom server plugin.",
+  "description": "NotePress desktop Obsidian plugin and paired WordPress development candidate.",
+  "license": "GPL-3.0-or-later",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "build": "node build.mjs"
+    "build": "node build.mjs",
+    "build:wordpress": "node tools/build-wordpress.mjs"
   },
   "dependencies": {
     "markdown-it": "15.0.3",

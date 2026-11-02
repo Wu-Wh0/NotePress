@@ -162,7 +162,7 @@ function makeZip(files) {
   const centralParts = [];
   let localOffset = 0;
   for (const name of names) {
-    if (!/^[A-Za-z0-9._-]+$/u.test(name) || name === '.' || name === '..') fail('zip_entry_name_invalid');
+    if (name.split('/').some(part => !/^[A-Za-z0-9._-]+$/u.test(part) || part === '.' || part === '..')) fail('zip_entry_name_invalid');
     const nameBytes = Buffer.from(name, 'utf8');
     const contents = Buffer.from(files[name]);
     if (contents.length > 0xffffffff || localOffset > 0xffffffff) fail('zip32_limit_exceeded');
@@ -391,4 +391,4 @@ if (process.argv[1] && samePath(path.resolve(process.argv[1]), fileURLToPath(imp
     });
 }
 
-export { build, DEFAULT_OUTPUT, DIST_ROOT, PRODUCT_ENTRY };
+export { build, makeZip, DEFAULT_OUTPUT, DIST_ROOT, PRODUCT_ENTRY };
