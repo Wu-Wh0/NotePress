@@ -29,6 +29,10 @@ writes and publishing are unavailable through the API. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no
 REST/UI/export access. Internal baselines are not complete fingerprints.
+An additional internal collector can fingerprint accepted native article state,
+terms and actual local image references. This is not exposed by the REST API,
+does not create trusted Markdown, and does not enable adoption or publishing.
+Unsupported source/owner records or remote/unknown image resources are rejected.
 HTML is returned as stored, without executing
 shortcodes or applying display filters; clients must not treat it as trusted HTML.
 The home-URL hash is URL-bound, not a secret or globally unique installation identity:

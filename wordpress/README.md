@@ -26,3 +26,12 @@ The focused integration script is `wordpress/tests/storage.php`. It requires
 `NOTEPRESS_TEST_ONLY=1` and `WP_ROOT` for the explicitly guarded, independent
 loopback test database. It creates new TESTONLY fixtures and retains them;
 do not run it on a normal WordPress site. It is excluded from the installation ZIP.
+
+`snapshot.php` adds an internal accepted public-state collector and deterministic
+`np-public-v1` digest, independently of the storage baseline. The REST API still
+advertises no fingerprint or write capability. The collector accepts only
+supported native post state and bounded, referenced local upload images; it
+rejects unknown source/owner markers and never adopts or publishes an article.
+Its canonical encoding, precise owner JSON contract and unsupported resource
+boundaries are documented in the protocol. Focused TESTONLY integration lives in
+`wordpress/tests/snapshot.php`; it does not run the storage suite.
