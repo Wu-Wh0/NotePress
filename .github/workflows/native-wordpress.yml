@@ -6,6 +6,9 @@ on:
     paths:
       - 'src/**'
       - 'test/**'
+      - 'wordpress/**'
+      - 'tools/build-wordpress.mjs'
+      - 'LICENSE'
       - 'package.json'
       - 'package-lock.json'
       - 'build.mjs'
@@ -69,3 +72,5 @@ jobs:
         env:
           TMPDIR: ${{ runner.temp }}
         run: npm run build
+      - name: Build WordPress plugin install ZIP
+        run: npm run build:wordpress

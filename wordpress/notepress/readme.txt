@@ -12,7 +12,8 @@ Older and newer environments have not been verified.
 
 == Installation ==
 Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload Plugin.
-Activate NotePress. No data is adopted or changed on activation.
+Activate NotePress. Activation creates an empty internal InnoDB operations table;
+no existing article is adopted or changed.
 Use only a separate test site until the paired product is accepted.
 
 == Authentication ==
@@ -24,7 +25,11 @@ Password-protected posts are excluded. Contributors gain no additional rights.
 == Limits ==
 Only GET capabilities, paginated post metadata and single-post reading are provided.
 Trusted Markdown, work drafts, fingerprints, preview eligibility, imports, media
-writes and publishing are unavailable. HTML is returned as stored, without executing
+writes and publishing are unavailable through the API. An internal development
+service can retain private text-only work without adopting the article, validating
+its content for publication or changing public content. Its private CPT has no
+REST/UI/export access. Internal baselines are not complete fingerprints.
+HTML is returned as stored, without executing
 shortcodes or applying display filters; clients must not treat it as trusted HTML.
 The home-URL hash is URL-bound, not a secret or globally unique installation identity:
 URL changes change the binding; clones at the same URL share it.

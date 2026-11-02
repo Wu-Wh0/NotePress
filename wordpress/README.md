@@ -6,7 +6,7 @@ It does not enable the existing Obsidian 0.2.0 client to use the paired protocol
 
 From the repository root, run `npm run build:wordpress` to produce
 `dist/notepress-wordpress.zip`. The ZIP contains one `notepress/` directory with
-the product PHP, readme and repository GPL license. Node is a developer build tool;
+the product PHP files, readme and repository GPL license. Node is a developer build tool;
 authors upload the ZIP using WordPress's native plugin installer.
 The existing Obsidian build and release workflow remain separate; this candidate
 has not been added to release assets. No package version or dependency is changed.
@@ -15,3 +15,14 @@ The plugin header declares WordPress 7.1.4 / PHP 8.3; the actual verification ba
 is WordPress 7.1.4 / PHP 8.3.36. Other versions are unverified.
 See [protocol](../docs/protocol.md) for the current read-only response contract.
 Activation, deactivation and uninstall do not adopt articles or delete their data.
+
+The next development slice adds internal text storage without opening write
+routes or changing the advertised read-only capabilities. Activation creates
+an empty InnoDB operations table; the private work CPT is hidden from REST/UI
+and export. Its text snapshots and internal row-only baseline are not an
+article adoption, complete fingerprint or trusted renderer.
+
+The focused integration script is `wordpress/tests/storage.php`. It requires
+`NOTEPRESS_TEST_ONLY=1` and `WP_ROOT` for the explicitly guarded, independent
+loopback test database. It creates new TESTONLY fixtures and retains them;
+do not run it on a normal WordPress site. It is excluded from the installation ZIP.
