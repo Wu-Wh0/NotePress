@@ -103,3 +103,96 @@ The standalone integration script `wordpress/tests/storage.php` requires CLI,
 `NOTEPRESS_TEST_ONLY=1`, explicit `WP_ROOT`, the `notepress_test` database and a
 loopback home URL. It creates and retains its own TESTONLY accounts/posts/table;
 it must never run against an author site or vault.
+
+## Internal accepted public snapshot
+
+`NotePress\Snapshot\read(site, post_id)` is an internal read-only PHP service.
+It returns `schema=np-public-v1`, a complete accepted `snapshot` object and
+`np-public-v1:sha256:` plus SHA-256 of its canonical bytes. It does not change the
+storage module's internal row baseline, REST versions/features or unavailable
+work/fingerprint response fields. Adoption, write protection and publication are
+still unavailable; this collector is not an atomic cross-table/filesystem CAS.
+
+The root object includes domain/schema/content-rules, URL-bound site and post ID,
+NotePress ownership, protected native fields, explicit trusted-source absence,
+sorted category/tag relationships and the referenced media list. Native fields
+include type/status/author/title, stored HTML and untrusted
+`post_content_filtered`, excerpt/slug/guid/core permalink, local/GMT creation and
+modification dates, parent/menu order, comment/ping policy, password presence and
+featured-media presence/ID. Password-protected posts are rejected before output.
+Comment count, pinged/to_ping, unrelated meta, work revisions and global term
+counts are excluded. Terms include numeric IDs/parent/order and full
+name/slug/description, sorted by taxonomy then term-taxonomy ID.
+
+Canonical encoding is separate from Storage encoding. `stdClass` is an explicit
+map (including `{}`); PHP lists are ordered lists (including `[]`). Map keys must
+be ASCII and sort ascending. Integers encode as canonical decimal JSON strings;
+bool/null remain JSON types. UTF-8 strings normalize CRLF/CR only to LF, preserve
+other whitespace and Unicode, escape quote/backslash and encode U+0000–001F as
+lowercase `\u00xx`. Slashes and other Unicode are not escaped. Float, associative
+PHP array, unknown object/resource, invalid UTF-8 or depth above 32 is rejected.
+Missing fields, null, empty strings, maps and lists remain distinct.
+
+`NotePress\Snapshot\owner(post_id)` returns a `stdClass` with
+`managed/writer/epoch/state/schema`, or throws `NotePress\Snapshot\Failure`.
+The only recognized owner key is one `_notepress_owner` JSON-text record:
+`{"schema":"np-owner-v1","writer":"notepress","epoch":1,"state":"active"}`.
+Epoch is a positive JSON integer; state is `active` or `frozen`. Keys may be
+reordered and separator whitespace is allowed, but duplicate keys, escaped
+alternative spellings, unknown fields/writers/versions/states or duplicate meta
+records are rejected. Absence means NotePress-unmanaged, null writer, epoch 0
+and state `unmanaged`; it does not prove that other plugins have no store.
+This slice never writes ownership.
+
+No trusted publisher exists yet. `_notepress_public_source` must be absent;
+any present version/shape is refused as `source_version_unavailable`.
+Accepted source is explicitly `{exists:false,markdown:null,content_version:null}`.
+Legacy filtered content remains a protected native field, not trusted Markdown.
+No Markdown regex, renderer or other plugin's private metadata is consulted.
+
+Media discovery is limited to stored HTML `img` src/srcset, `picture` source
+srcset and featured attachment. A `wp-image-ID` class or exact canonical
+attachment URL identifies an attachment; size-only URLs without an explicit ID
+are not guessed. Picture sources share their unique image identity. Only
+same-origin uploads URLs without query/fragment are supported. File paths come
+from the selected attachment's core metadata and must resolve within the local
+uploads root. There is no directory/media-library enumeration or network fetch.
+Unknown/ambiguous IDs, URL variants, missing/escaping files or unsupported image
+MIME are rejected. CDN/offloaded/dynamic/plugin-rendered resources are outside
+this accepted snapshot scope.
+Every srcset candidate must include an explicit positive `w` or `x` descriptor;
+descriptor-free segments and ambiguous raw comma-containing URLs are rejected.
+
+The current accepted body is a static HTML subset, not general Gutenberg/theme
+compatibility. Core HTML5 tokenization screens tags and resource attributes;
+inline style, active/unsupported resource tags and attributes (including video
+poster, SVG image and legacy background) are rejected. Ordinary `a href` remains
+allowed. Registered unescaped core shortcodes are rejected even inside
+code/pre, because core still processes them there; encoded bracket literals and
+core `[[shortcode]]` escaping remain text. Actual WordPress block comments are
+unsupported, while encoded comment examples remain text. No total content filter,
+block renderer or shortcode is executed. Incomplete tokens and HTML5/DOM
+image/source/picture sequence or attribute mismatches are refused. An image
+without explicit srcset is refused when its metadata has sizes: core could add
+unaccounted responsive variants. No-size images and explicit accepted srcsets
+avoid this unresolved transformation. Featured media records its canonical
+source plus any explicitly referenced variants, not arbitrary theme-chosen
+thumbnail output.
+
+At most 32 attachment identities, 5 MiB per file and 20 MiB of distinct selected
+file bytes are allowed per collection. Source means core `_wp_attached_file`;
+only that file and actual referenced variants are hashed, not every metadata
+size or `original_image`. Used registered-size names sort in ASCII order;
+metadata-known original-image variants without a size name use their canonical
+URL as identity. Media includes owner/status/MIME/title/caption/description/alt,
+source and actual variant URLs, dimensions and byte digests, never local paths.
+Source/variant dimension and MIME metadata must agree with real image headers;
+no GD/Imagick is needed. Stored HTML is limited to 1 MiB.
+
+Database post/meta/term reads bypass object caches. Each file is opened with
+bounded reads and handle/path stats are compared before/after reading; two full
+collections must then produce identical canonical bytes. Detected drift is
+rejected, but changes outside these observations are not an atomicity guarantee.
+`wordpress/tests/snapshot.php` uses the same explicit TESTONLY CLI/site guards,
+creates only its own synthetic objects/files and retains fixtures. The old
+storage integration evidence is separate and is not rerun by this test.
