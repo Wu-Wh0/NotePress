@@ -9,7 +9,7 @@ Authentication uses core cookie sessions with a REST nonce, or core application
 passwords over HTTPS. The plugin neither implements authentication nor relaxes
 core transport requirements. Anonymous requests return 401; authenticated users
 without `edit_posts` return 403. Each article additionally requires current
-ownership and `edit_post`. Contributors are not granted published-post rights.
+ownership and underlying core `edit_post` capabilities. Contributors are not granted published-post rights.
 Only ordinary `post` objects in `draft` or `publish` without a password are in scope.
 
 | GET route | Response |
@@ -28,9 +28,11 @@ it only in a safe isolated viewer or as text. No trusted Markdown is inferred fr
 HTML, `post_content_filtered`, private meta or another plugin's store.
 `markdown=null` plus `markdown_status=missing-trusted-source` explicitly means that
 this slice supplies no trusted source. `work=null` plus `work_status=unavailable`
-does not assert that another system has no work draft. `mode=unmanaged-read-only`
-means NotePress has not adopted the object; `management=unavailable` makes no
-claim about other plugins' ownership.
+does not assert that another system has no work draft. `mode=paired-read-only`
+describes this API's access mode, not the article's adoption status;
+`management=unavailable` makes no claim about NotePress or other plugins' ownership.
+The paired reader can read the current author's managed articles using the
+underlying core edit capabilities, even when native editing is blocked.
 
 Fingerprint/content/render versions, public fingerprint, revision/public base
 and preview receipt are null/unavailable. No partial hash is presented as a full
@@ -82,7 +84,7 @@ row and site binding. It excludes term/media/meta state and is not `np-public-v1
 a complete fingerprint or protection against native writers. Both the supplied
 base and original work base must match the locked current row; a stale work draft
 cannot silently acquire a newer base. Only the current owner's editable ordinary
-draft/published unprotected post is accepted. No managed owner or public Markdown
+draft/published post without a password is accepted. No managed owner or public Markdown
 is written.
 
 The transaction locks the operation record, then the parent post, rechecks
@@ -110,8 +112,9 @@ it must never run against an author site or vault.
 It returns `schema=np-public-v1`, a complete accepted `snapshot` object and
 `np-public-v1:sha256:` plus SHA-256 of its canonical bytes. It does not change the
 storage module's internal row baseline, REST versions/features or unavailable
-work/fingerprint response fields. Adoption, write protection and publication are
-still unavailable; this collector is not an atomic cross-table/filesystem CAS.
+work/fingerprint response fields. Article-level native write protection is
+available as described below; adoption, resource protection and publication
+remain unavailable. This collector is not an atomic cross-table/filesystem CAS.
 
 The root object includes domain/schema/content-rules, URL-bound site and post ID,
 NotePress ownership, protected native fields, explicit trusted-source absence,
@@ -196,3 +199,40 @@ rejected, but changes outside these observations are not an atomicity guarantee.
 `wordpress/tests/snapshot.php` uses the same explicit TESTONLY CLI/site guards,
 creates only its own synthetic objects/files and retains fixtures. The old
 storage integration evidence is separate and is not rerun by this test.
+
+## Article-level native write guards
+
+`guards.php` registers article guards from the plugin entry point. Only ordinary
+`post` objects are in scope. A recognized active/frozen NotePress owner or a
+present invalid/duplicate owner record blocks native `edit_post`/`delete_post`
+and associated post-meta capability checks. A missing owner remains unmanaged.
+The guards use the same strict owner parser as the snapshot collector and never
+write an owner record or adopt an article.
+
+Native REST dispatch normally rejects these edits at permission checking with
+403. A separate `rest_pre_insert_post` gate returns a NotePress 409 if reached.
+The core empty-content short circuit rejects lower-level native post updates
+with core failure (`0` or `WP_Error`), and trash/untrash/delete short circuits
+return false. This does not silently retain old values while reporting success.
+
+Native metadata APIs cannot add, change or remove `_notepress_owner` or
+`_notepress_public_source` on ordinary posts. `_thumbnail_id` is protected only
+for managed/invalid ownership. Normal, meta-ID, old/new rename keys and global
+`delete_all` entry points are checked against the actual affected rows and
+core value-selection semantics. Key aliases use the metadata column's actual
+collation; lookup failures reject the mutation. Unrelated metadata, unmanaged
+featured metadata and the private work CPT remain outside this metadata gate.
+
+`NotePress\Guards\can_edit_post(post_id)` scopes only a core permission check to
+the current actor/post and restores its context in `finally`. It preserves core
+capability requirements, including contributor restrictions. The paired
+read/list handlers and internal Storage authorization use it; it is not an
+exemption for native post, metadata or lifecycle writes.
+
+These gates do not protect media, terms, resource indexes or arbitrary raw SQL,
+and do not eliminate races with future adoption or cross-entry writes. No
+adoption/save/publish API, internal ownership writer or general write bypass
+is introduced. All existing advertised write/work/preview capabilities remain
+false. Focused core integration is in `wordpress/tests/guards.php`; its raw SQL
+owner fixtures simulate future internal ownership only on newly marked TESTONLY
+posts. It does not establish HTTP authentication, HTTPS or UI acceptance.

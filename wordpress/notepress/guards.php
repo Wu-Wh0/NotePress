@@ -1,0 +1,191 @@
+<?php
+
+namespace NotePress\Guards;
+
+defined('ABSPATH') || exit;
+
+$notepress_guard_edit_context = null;
+
+function ordinary_post($post_id) {
+    $post = get_post($post_id);
+    return $post && $post->post_type === 'post';
+}
+
+function protected_post($post_id) {
+    try {
+        return ordinary_post($post_id) && \NotePress\Snapshot\owner($post_id)->managed;
+    } catch (\Throwable $failure) {
+        return true;
+    }
+}
+
+function can_edit_post($post_id) {
+    global $notepress_guard_edit_context;
+    if (!is_int($post_id) || $post_id < 1) {
+        return false;
+    }
+    $previous = $notepress_guard_edit_context;
+    $notepress_guard_edit_context = ['actor' => get_current_user_id(), 'post' => $post_id];
+    try {
+        return current_user_can('edit_post', $post_id);
+    } finally {
+        $notepress_guard_edit_context = $previous;
+    }
+}
+
+function map_capabilities($caps, $cap, $actor, $args) {
+    global $notepress_guard_edit_context;
+    if (!in_array($cap, ['edit_post', 'delete_post', 'add_post_meta', 'edit_post_meta', 'delete_post_meta'], true)) {
+        return $caps;
+    }
+    $post_id = (int) ($args[0] ?? 0);
+    if ($cap === 'edit_post' && $notepress_guard_edit_context === ['actor' => $actor, 'post' => $post_id]) {
+        return $caps;
+    }
+    return $post_id > 0 && protected_post($post_id) ? ['do_not_allow'] : $caps;
+}
+
+function reject_rest_update($prepared, $request) {
+    if (is_wp_error($prepared)) {
+        return $prepared;
+    }
+    foreach ([(int) ($request['id'] ?? 0), (int) ($prepared->ID ?? 0)] as $post_id) {
+        if ($post_id > 0 && protected_post($post_id)) {
+            return new \WP_Error('notepress_managed_post', 'NotePress is protecting this article. Native editing is disabled until its ownership is resolved through the NotePress workflow.', ['status' => 409]);
+        }
+    }
+    return $prepared;
+}
+
+function reject_post_update($empty, $postarr) {
+    $post_id = (int) ($postarr['ID'] ?? 0);
+    return $post_id > 0 && protected_post($post_id) ? true : $empty;
+}
+
+function reject_lifecycle($check, $post) {
+    return protected_post((int) $post->ID) ? false : $check;
+}
+
+function protected_key($key) {
+    global $wpdb;
+    static $columns = [];
+    $table = $wpdb->postmeta;
+    if (!isset($columns[$table])) {
+        $column = $wpdb->get_row("SHOW FULL COLUMNS FROM $table WHERE Field='meta_key'", ARRAY_A);
+        $collation = $column['Collation'] ?? '';
+        $charset = explode('_', $collation)[0];
+        if ($wpdb->last_error !== '' || !preg_match('/^[a-zA-Z0-9_]+$/D', $collation) ||
+            !preg_match('/^[a-zA-Z0-9]+$/D', $charset)) {
+            throw new \RuntimeException('notepress_meta_collation_unavailable');
+        }
+        $columns[$table] = [$charset, $collation];
+    }
+    [$charset, $collation] = $columns[$table];
+    $result = $wpdb->get_var($wpdb->prepare(
+        "SELECT CASE CONVERT(%s USING $charset) COLLATE $collation
+            WHEN '_notepress_owner' THEN 'owner'
+            WHEN '_notepress_public_source' THEN 'source'
+            WHEN '_thumbnail_id' THEN 'featured'
+            ELSE 'unprotected' END", $key
+    ));
+    if ($wpdb->last_error !== '' || !in_array($result, ['owner', 'source', 'featured', 'unprotected'], true)) {
+        throw new \RuntimeException('notepress_meta_key_unavailable');
+    }
+    return $result;
+}
+
+function blocks_meta($post_id, $key) {
+    if (!ordinary_post($post_id)) {
+        return false;
+    }
+    $kind = protected_key($key);
+    return in_array($kind, ['owner', 'source'], true) || ($kind === 'featured' && protected_post($post_id));
+}
+
+function reject_meta($check, $post_id, $key) {
+    try {
+        return blocks_meta((int) $post_id, $key) ? false : $check;
+    } catch (\Throwable $failure) {
+        return false;
+    }
+}
+
+function reject_meta_delete($check, $post_id, $key, $value, $delete_all) {
+    global $wpdb;
+    if (!$delete_all) {
+        return reject_meta($check, $post_id, $key);
+    }
+    try {
+        if (protected_key($key) === 'unprotected') {
+            return $check;
+        }
+        $query = $wpdb->prepare(
+            "SELECT DISTINCT m.post_id FROM {$wpdb->postmeta} m JOIN {$wpdb->posts} p ON p.ID=m.post_id
+            WHERE p.post_type='post' AND m.meta_key=%s", $key
+        );
+        $serialized = maybe_serialize($value);
+        if ($serialized !== '' && $serialized !== null && $serialized !== false) {
+            $query .= $wpdb->prepare(' AND m.meta_value=%s', $serialized);
+        }
+        $ids = $wpdb->get_col($query);
+        if ($wpdb->last_error !== '') {
+            return false;
+        }
+        foreach ($ids as $id) {
+            if (blocks_meta((int) $id, $key)) {
+                return false;
+            }
+        }
+        return $check;
+    } catch (\Throwable $failure) {
+        return false;
+    }
+}
+
+function meta_row($meta_id) {
+    global $wpdb;
+    $row = $wpdb->get_row($wpdb->prepare(
+        "SELECT post_id,meta_key FROM {$wpdb->postmeta} WHERE meta_id=%d", $meta_id
+    ), ARRAY_A);
+    if ($wpdb->last_error !== '') {
+        throw new \RuntimeException('notepress_meta_row_unavailable');
+    }
+    return $row;
+}
+
+function reject_meta_update_by_mid($check, $meta_id, $value, $key) {
+    try {
+        $row = meta_row($meta_id);
+        if ($row && (blocks_meta((int) $row['post_id'], $row['meta_key']) ||
+            (is_string($key) && blocks_meta((int) $row['post_id'], $key)))) {
+            return false;
+        }
+        return $check;
+    } catch (\Throwable $failure) {
+        return false;
+    }
+}
+
+function reject_meta_delete_by_mid($check, $meta_id) {
+    try {
+        $row = meta_row($meta_id);
+        return $row && blocks_meta((int) $row['post_id'], $row['meta_key']) ? false : $check;
+    } catch (\Throwable $failure) {
+        return false;
+    }
+}
+
+function register_hooks() {
+    add_filter('map_meta_cap', __NAMESPACE__ . '\\map_capabilities', PHP_INT_MAX, 4);
+    add_filter('rest_pre_insert_post', __NAMESPACE__ . '\\reject_rest_update', PHP_INT_MAX, 2);
+    add_filter('wp_insert_post_empty_content', __NAMESPACE__ . '\\reject_post_update', PHP_INT_MAX, 2);
+    foreach (['pre_trash_post', 'pre_untrash_post', 'pre_delete_post'] as $hook) {
+        add_filter($hook, __NAMESPACE__ . '\\reject_lifecycle', PHP_INT_MAX, 2);
+    }
+    foreach (['add_post_metadata', 'update_post_metadata'] as $hook) {
+        add_filter($hook, __NAMESPACE__ . '\\reject_meta', PHP_INT_MAX, 3);
+    }
+    add_filter('delete_post_metadata', __NAMESPACE__ . '\\reject_meta_delete', PHP_INT_MAX, 5);
+    add_filter('update_post_metadata_by_mid', __NAMESPACE__ . '\\reject_meta_update_by_mid', PHP_INT_MAX, 4);
+    add_filter('delete_post_metadata_by_mid', __NAMESPACE__ . '\\reject_meta_delete_by_mid', PHP_INT_MAX, 2);
+}
