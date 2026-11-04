@@ -23,6 +23,11 @@ Only the current user's editable ordinary draft/published posts are readable.
 Password-protected posts are excluded. Contributors gain no additional rights.
 
 == Limits ==
+The internal PHP renderer bundles locked CommonMark/WikiTexVC dependencies and
+licenses. It validates a bounded Markdown/formula subset and canonical media
+references, emits strict MathML and refuses substantive native KSES loss.
+PHP intl/dom/mbstring are required; discovery reports missing extensions.
+It provides no external render/write route, preview eligibility or publication.
 Only GET capabilities, paginated post metadata and single-post reading are provided.
 Trusted Markdown, work drafts, fingerprints, preview eligibility, imports, media
 writes and publishing are unavailable through the API. An internal development

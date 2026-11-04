@@ -29,7 +29,7 @@ The commands above cover the existing Obsidian product. WordPress checks and pac
 
 NotePress is licensed under `GPL-3.0-or-later`; see [LICENSE](LICENSE). Contributions must be compatible with that license. Third-party material keeps its own license and notices; do not relabel it as project-owned GPL code. Record actual dependencies in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and preserve their required notices in distributions.
 
-The current notice file records the locked direct JavaScript dependencies. CommonMark and WikiTexVC were feasibility candidates, not bundled product dependencies. Add PHP dependencies and any associated embedded notices only when actually introduced. Before distributing a new package, check its complete dependency contents, include applicable license texts/notices and provide access to its corresponding source. The current three-file Obsidian packaging does not yet perform that license packaging.
+The notice file records the locked direct JavaScript dependencies and the complete bundled PHP runtime inventory. The WordPress build verifies its Composer lock and per-file dependency lock and includes CommonMark, WikiTexVC, their source and applicable licenses/notices. Before distributing a new package, check everything actually included and provide access to its corresponding source. The current three-file Obsidian packaging does not yet perform that license packaging.
 
 ## Pull requests
 

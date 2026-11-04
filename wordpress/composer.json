@@ -1,0 +1,21 @@
+{
+  "name": "notepress/wordpress",
+  "description": "Bundled PHP Markdown runtime for the NotePress WordPress plugin",
+  "type": "wordpress-plugin",
+  "license": "GPL-3.0-or-later",
+  "require": {
+    "php": ">=8.3",
+    "ext-dom": "*",
+    "ext-intl": "*",
+    "ext-mbstring": "*",
+    "league/commonmark": "2.10.3"
+  },
+  "config": {
+    "allow-plugins": false,
+    "sort-packages": true,
+    "vendor-dir": "notepress/vendor",
+    "platform": {
+      "php": "8.3.36"
+    }
+  }
+}

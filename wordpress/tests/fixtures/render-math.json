@@ -1,0 +1,21 @@
+[
+  {"name":"fraction","markdown":"$\\frac{a_1}{b^2}$","count":1},
+  {"name":"sum","markdown":"$\\sum_{i=1}^{n} i$","count":1},
+  {"name":"matrix","markdown":"$$\n\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}\n$$","count":1},
+  {"name":"adjacent","markdown":"$x$$y$","count":2},
+  {"name":"unicode","markdown":"中文$x^2$，","count":1},
+  {"name":"arithmetic","markdown":"$2+2$","count":1},
+  {"name":"currency","markdown":"$5 and $10","count":0,"contains":"$5 and $10"},
+  {"name":"escaped-dollar","markdown":"\\$x$","count":0,"contains":"$x$"},
+  {"name":"escaped-backslash","markdown":"\\\\$x$","count":1},
+  {"name":"inline-code","markdown":"`$x$`","count":0,"contains":"<code>$x$</code>"},
+  {"name":"fenced-code","markdown":"```\n$x$\n```","count":0,"contains":"$x$"},
+  {"name":"indented-code","markdown":"    $x$","count":0,"contains":"$x$"},
+  {"name":"crossed-link","markdown":"[label $x](https://example.test)$","count":0,"contains":"label $x</a>$"},
+  {"name":"inside-link","markdown":"[label $x$](https://example.test)","count":1},
+  {"name":"plain-bracket","markdown":"[$x]$","count":1},
+  {"name":"unmatched-bracket","markdown":"[unmatched $x]$","count":1},
+  {"name":"crossed-reference","markdown":"[label $x][ref]$\n\n[ref]: https://example.test","count":0,"contains":"label $x</a>$"},
+  {"name":"escaped-bracket","markdown":"\\[$x]$","count":1},
+  {"name":"code-bracket","markdown":"`[` $x]$","count":1}
+]
