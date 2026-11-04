@@ -9,12 +9,22 @@ From the repository root, run `npm run build:wordpress` to produce
 the product PHP files, readme and repository GPL license. Node is a developer build tool;
 authors upload the ZIP using WordPress's native plugin installer.
 The existing Obsidian build and release workflow remain separate; this candidate
-has not been added to release assets. No package version or dependency is changed.
+has not been added to release assets. The package version remains unchanged.
 
 The plugin header declares WordPress 7.1.4 / PHP 8.3; the actual verification baseline
 is WordPress 7.1.4 / PHP 8.3.36. Other versions are unverified.
 See [protocol](../docs/protocol.md) for the current read-only response contract.
 Activation, deactivation and uninstall do not adopt articles or delete their data.
+
+The candidate includes an internal PHP Markdown/MathML renderer with locked,
+bundled dependencies and licenses. It adds no public rendering or write route.
+Discovery reports missing `intl`, `dom` or `mbstring` extensions.
+See the [rendering contract](../docs/protocol.md#internal-authoritative-rendering-candidate)
+for syntax, budgets and limits. ZIP construction verifies the exact dependency
+inventory in `dependencies.lock.json` and the Composer lock; authors install
+only the ZIP. `wordpress/tests/render.php` uses `NOTEPRESS_TEST_ONLY=1`,
+`WP_ROOT` and `NOTEPRESS_TEST_ACTOR` to check a synthetic ordinary author in the
+guarded isolated database. It retains one new synthetic attachment.
 
 The current candidate includes internal text storage without opening write
 routes or changing the advertised read-only capabilities. Activation creates

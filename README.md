@@ -128,6 +128,12 @@ The WordPress source in `wordpress/notepress/` is an early read-only implementat
 
 Build the WordPress candidate with `npm run build:wordpress`; `dist/notepress-wordpress.zip` is for an isolated test site only. Its [plugin readme](wordpress/notepress/readme.txt) records the tested environment and installation boundary.
 
+An internal PHP Markdown/MathML renderer now validates the bounded content subset
+without opening external write or preview routes. Its dependencies, source hashes
+and licenses are bundled in the WordPress ZIP. See the
+[rendering contract](docs/protocol.md#internal-authoritative-rendering-candidate)
+for syntax, budgets, canonical media references and verification limits.
+
 For the existing Obsidian plugin, install locked dependencies separately on each operating system with `npm ci --ignore-scripts --no-audit --no-fund`, then run `npm test` and `npm run build`. Its deterministic install ZIP contains only the three installation files. KaTeX fonts are embedded in the bundle; Obsidian and Node built-ins remain host-provided. These checks alone do not verify the paired product.
 
 Tests require Node.js with `node:test`, Git for checkout-attribute verification and OpenSSL for loopback TLS fixtures. `OPENSSL_BIN` can select OpenSSL; `WORDPRESS_TEST_SCRATCH` can select transport fixture storage; other disposable fixtures use `TMPDIR` or the platform temporary directory. Do not commit dependencies, certificates, databases, credentials, generated install files or private runtime evidence.

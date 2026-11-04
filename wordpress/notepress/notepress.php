@@ -16,6 +16,7 @@ defined('ABSPATH') || exit;
 require_once __DIR__ . '/storage.php';
 require_once __DIR__ . '/snapshot.php';
 require_once __DIR__ . '/guards.php';
+require_once __DIR__ . '/render.php';
 Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {
@@ -80,6 +81,7 @@ function capabilities() {
             'preview' => false, 'preview_receipt' => false, 'publish' => false, 'media_write' => false,
         ],
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null],
+        'internal_renderer' => Render\availability(),
     ];
 }
 

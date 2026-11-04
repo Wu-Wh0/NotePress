@@ -47,7 +47,74 @@ trusted-source rendering and expiring preview eligibility before enabling writes
 The first rendering candidate uses dollar-delimited math with code isolation,
 escaped dollars and currency text preserved; the common syntax and resource
 budgets require cross-end verification before capability advertisement.
-No renderer or parser dependency is included in this read-only package.
+The package includes an internal authoritative renderer. Discovery reports its
+`internal_renderer.available/missing` status separately; this does not enable
+external feature flags or populate public render versions.
+
+## Internal authoritative rendering candidate
+
+`NotePress\Render\render(markdown)` returns LF-normalized Markdown, filtered HTML,
+formula and validated media manifests, source/HTML SHA-256 values,
+`render_version=np-render-v1` and a `np-content-v1` digest, or a `WP_Error`.
+The existing canonical encoder binds the exact input, output, manifests and
+version. This is not a public fingerprint, preview receipt, authorization,
+saved revision or publish result. Failures return no reusable success payload.
+Recognized invalid formulas report their one-based formula position.
+
+The ZIP bundles CommonMark 2.10.3, its locked runtime dependencies and WikiTexVC
+at `d3b5cf816368cb435a6fe3b1c7f899a87bf45c2f`. `wordpress/composer.lock`
+records Composer versions; `wordpress/dependencies.lock.json` fixes the complete
+bundled inventory and hashes. Building verifies both locks and includes upstream
+licenses and notices. Authors install only the ZIP. PHP needs `intl`, `dom` and
+`mbstring`; discovery reports missing extensions without attempting a render.
+Already loaded foreign classes in the bundled parser namespaces cause an explicit
+dependency conflict instead of accepting another plugin's library version.
+This does not claim compatibility with arbitrary third-party Composer plugins.
+
+CommonMark core and tables are enabled; raw HTML is escaped. Inline `$…$` math
+stays on one line with non-whitespace edges and no digit after the closer.
+Display delimiters are standalone `$$` lines with at most three leading spaces
+and optional trailing horizontal whitespace. Code spans, fenced and indented
+code are excluded; CommonMark escapes, currency and unmatched dollars remain
+literal. The initial command subset is `\frac`, `\sum`,
+`\begin{bmatrix}`/`\end{bmatrix}`, scripts, symbols and explicit character/spacing
+escapes. Other commands/environments, parser warnings and malformed formulas
+are refused. This is not full MathJax, KaTeX or Gutenberg compatibility.
+The shared fixtures in `wordpress/tests/fixtures/render-math.json` run against
+both PHP and the existing Obsidian renderer, including adjacent formulas and
+link-label boundaries. This does not make the old client a paired client.
+Dynamic query blocks/inline expressions and registered WordPress shortcodes
+are refused rather than executed. Tables have a 10,000-cell document budget;
+extra body cells or a budget overflow refuse the result rather than losing rows.
+
+MathML uses a strict element list and enumerated attribute values, a fixed
+namespace, no foreign namespace declarations, active attributes, declarations,
+entities or comments. Generated HTML5 math omits redundant `xmlns`.
+Native `wp_kses_post` must preserve all generated HTML bytes; loss refuses
+the result without changing the site's KSES allowlist.
+
+Images accept only `notepress-media:<attachment-ID>` destinations. The existing
+snapshot collector checks permissions, metadata, local image bytes and budgets,
+then resolves the source URL. Other destinations and note embeds are refused.
+Links allow HTTP(S), mailto and fragments without credentials or control
+characters. Rendering does not download resources, scan a Vault, upload media
+or update an article.
+
+Input is valid UTF-8 without NUL, at most 256 KiB, normalized only to LF.
+Recognized math allows 64 formulas, 2 KiB per formula and 32 KiB total.
+Markdown nesting is bounded during parsing and the AST is checked to depth 32.
+Official AST parser extensions collect formula budgets before TeX conversion;
+TeX brace depth is checked before WikiTexVC. TeX/MathML trees are bounded before
+serialization; MathML allows 64 KiB, 512 elements and depth 32 including root.
+HTML is limited to 1 MiB. A five-second elapsed budget is checked between
+conversion stages and before success; it does not preempt a library call or
+provide a general CPU/memory guarantee. Host PHP limits remain separate.
+
+`wordpress/tests/render.php` is the real-core integration entry. It requires
+the isolated loopback `notepress_test` database and an explicit synthetic
+ordinary author, and retains its new synthetic media fixture. HTTP
+authentication, installation, browser/Obsidian UI, publication, cold recovery
+and migration remain separate verification layers.
 
 ## Internal text storage development slice
 
