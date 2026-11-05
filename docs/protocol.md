@@ -280,9 +280,10 @@ change its association or assume its result. Read-only inspection may continue.
 Retain the original journal and operation identity, request digest,
 site/actor/article binding and observed results; do not mint a replacement
 operation merely because the plugin was disabled, upgraded or re-enabled.
-The existing internal operation store is not yet an external recovery API.
+The read-only complete-work recovery API below exposes only validated
+`np-work-result-v1` operations. Historical text-only storage remains internal.
 
-Future recovery must check an operation result against its original request
+Recovery must check an operation result against its original request
 and exact objects. A committed result proves that historical operation, not
 that the article is still unchanged: independently read current state and
 compare it with the committed result before offering further actions.
@@ -299,6 +300,42 @@ or plugin requests have drained. Implement the accepted consistency contract
 above for late native changes, and verify controlled-write serialization and
 complete media/owner maintenance before enabling external save, adoption,
 preview qualification or publication.
+
+## Exact complete-work operation recovery
+
+`GET /notepress/v1/posts/{id}/operations/{operation_id}?request_hash={hash}`
+returns the exact stored `np-work-result-v1`, after the internal PairedWork
+reader validates its original request hash, site/actor/post/operation binding,
+complete result schema and immutable version. It does not return the content
+manifest, source, preview receipt or current work state. Discovery advertises
+`features.operation_read=true` and
+`versions.operation_result=np-work-result-v1`; other external work/write gates
+remain false.
+
+The query must contain the original 64 lowercase hexadecimal SHA256
+`request_hash`, calculated from the canonical `np-work-request-v1` as described
+in complete-work persistence. Missing, empty, array, uppercase or trailing-byte
+hashes return `400 notepress_invalid_request_hash`. This is the operation request
+digest, not a content digest, revision, native fingerprint or authentication
+secret. The selected post and operation come from route parameters, independently
+of same-named query or body values.
+Decimal post IDs outside PHP's supported integer range return
+`400 notepress_invalid_post` rather than truncating to another identity.
+Authentication uses the existing core
+session/nonce or application-password mechanisms; the service freshly checks
+the current author's original object permissions.
+
+The successful response is the original historical result, even after later
+accepted work or native changes. It neither rewinds the current pointer nor
+claims present public/source alignment. Independently inspect current state
+before offering another action. A request/binding/schema/version mismatch
+refuses recovery. Missing or incomplete operations return the existing
+`503 notepress_internal_pending`; this means unresolved, not rolled back or safe
+to recreate. Legacy text-only results return
+`409 notepress_internal_operation_schema_unsupported`, with no fallback reader.
+Permission failure, missing post, absent capability or transport failure also
+leaves the original journal unresolved. This GET performs no target writes,
+creates no operation and cannot replay, rebase or renew an intent.
 
 ## Internal native-state observation
 

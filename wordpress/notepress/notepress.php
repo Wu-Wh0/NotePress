@@ -82,12 +82,14 @@ function capabilities() {
         'site' => site_binding(),
         'actor' => get_current_user_id(),
         'features' => [
-            'list_posts' => true, 'read_post' => true, 'check_post_changes' => true, 'trusted_markdown' => false,
+            'list_posts' => true, 'read_post' => true, 'check_post_changes' => true, 'operation_read' => true,
+            'trusted_markdown' => false,
             'work_read' => false, 'save_work' => false, 'import' => false,
             'preview' => false, 'preview_receipt' => false, 'publish' => false, 'media_write' => false,
         ],
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
-            'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1'],
+            'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
+            'operation_result' => 'np-work-result-v1'],
         'internal_renderer' => Render\availability(),
     ];
 }
@@ -158,6 +160,21 @@ function check_post_changes($request) {
     ];
 }
 
+function read_operation($request) {
+    $query = $request->get_query_params();
+    $request_hash = $query['request_hash'] ?? null;
+    if (!is_string($request_hash) || !preg_match('/\A[a-f0-9]{64}\z/', $request_hash)) {
+        return new \WP_Error('notepress_invalid_request_hash', 'The original complete request hash is required.', ['status' => 400]);
+    }
+    $route = $request->get_url_params();
+    $post_id = (int) $route['id'];
+    if ((string) $post_id !== $route['id']) {
+        return new \WP_Error('notepress_invalid_post', 'A supported integer post ID is required.', ['status' => 400]);
+    }
+    return PairedWork\read_operation(site_binding()['id'], $post_id,
+        $route['operation_id'], $request_hash);
+}
+
 add_action('rest_api_init', static function () {
     register_rest_route('notepress/v1', '/capabilities', [
         'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\capabilities',
@@ -180,5 +197,9 @@ add_action('rest_api_init', static function () {
         'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\check_post_changes',
         'permission_callback' => __NAMESPACE__ . '\\readable_post',
         'args' => ['id' => ['type' => 'integer', 'minimum' => 1]],
+    ]);
+    register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)/operations/(?P<operation_id>[A-Za-z0-9._:-]{1,64})', [
+        'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\read_operation',
+        'permission_callback' => __NAMESPACE__ . '\\authenticate',
     ]);
 });
