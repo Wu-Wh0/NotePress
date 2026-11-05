@@ -576,3 +576,22 @@ function read($site, $post_id) {
         $wpdb->suppress_errors($previous);
     }
 }
+
+function read_native_state($site, $post_id) {
+    $public = read($site, $post_id);
+    if (is_wp_error($public)) {
+        return $public;
+    }
+    $observed = $public['snapshot'];
+    $state = (object) [
+        'domain' => 'notepress-native-state', 'schema' => 'np-native-state-v1',
+        'content_rules' => $observed->content_rules, 'site' => $observed->site,
+        'post_id' => $observed->post_id, 'native' => $observed->native,
+        'terms' => $observed->terms, 'media' => $observed->media,
+    ];
+    return [
+        'schema' => 'np-native-state-v1', 'snapshot' => $state,
+        'fingerprint' => 'np-native-state-v1:sha256:' . hash('sha256', canonical($state)),
+        'write_authorized' => false,
+    ];
+}
