@@ -340,3 +340,152 @@ Media protection, ownership writing, adoption and publication remain unavailable
 `wordpress/tests/terms.php` uses new TESTONLY objects and minimal term-editor
 permissions. It separates real core capability/REST dispatch checks from a
 synthetic admin screen/list-table hook test; neither is HTTP/nonce or GUI acceptance.
+
+## Admission and media-maintenance contract: not implemented
+
+The following is a precondition for an ownership writer, not an additional
+implemented endpoint or protection claim. The shipped candidate has no request
+admission or media reverse index. Its external write, work, preview and publish
+flags stay false. A private fixture proof cannot authorize those flags.
+
+### Native request boundaries
+
+The inspected baseline is WordPress 7.1.4. The target boundary starts before the
+first article, metadata, taxonomy or selected attachment-file effect and ends
+after the last such effect, including failure cleanup and shutdown work.
+Checking a post capability, locking its database row, and retaining a PHP
+permission context each provide different guarantees.
+
+| Core entry | First relevant effects and required tail |
+| --- | --- |
+| REST ordinary post create/update/delete, autosave/revision | Check actual object capability after admission; `wp_insert_post`/`wp_update_post` can write posts, terms and meta. Controller term/meta/additional-field handling and hooks must finish before admission ends. |
+| Classic `post.php`, new-post screen, quick/bulk edit and autosave | `edit_post` can change formats/meta before `wp_update_post`; afterward it fixes attachment links and writes the edit lock. A GET new-post screen can create an auto-draft. HTTP verb is not an admission classifier. |
+| Standard category/tag REST and admin single/AJAX/bulk operations | Enter before object or batch preflight; term/term-taxonomy updates, hierarchy repair, relationship/count changes and their hooks remain in the request boundary. Existing capability/batch guards do not become low-level taxonomy vetoes. |
+| REST media create, classic/async/AJAX upload | Upload directory creation and file movement precede attachment insertion. REST calls `wp_after_insert_post` before generating image sub-sizes and storing attachment metadata. |
+| Media metadata/alt/association updates, image edit/restore/crop/sub-size retry | Reject protected or unverifiable resources before the first file/metadata change. Image save can precede sub-size generation and metadata writes; failure cleanup can delete another file afterward. |
+| Attachment trash/delete and article lifecycle | Metadata, relationships and post deletion can precede physical file deletion. Neither `deleted_post` nor `wp_after_insert_post` is a release point. |
+| Core background requests | A separate cron/AJAX/REST request must enter independently; a parent PHP context does not protect a child request. |
+
+This table is a source-inspected boundary inventory. It is not a claim that
+every listed HTTP/nonce, browser or failure path has passed runtime acceptance.
+Raw SQL, direct filesystem writers and arbitrary trusted PHP that bypasses
+the declared gate/resource checks are outside the guarantee. Earlier MU plugins,
+drop-ins, other stores and custom themes require their own explicit integration;
+plugin names and an empty Markdown value do not establish ownership.
+
+### Candidate request admission and failure rules
+
+The narrow candidate uses one stable site control-file inode. Eligible native
+requests take shared `flock` at the beginning of the active NotePress plugin
+bootstrap, before target checks or effects. Native requests may overlap each
+other. A NotePress writer takes exclusive admission on that same inode before
+any target effect. This conservatively includes public/GET native requests;
+one observed read-only request does not prove a route cannot later write.
+
+The native handle retains a strong reference until PHP request teardown. Do not
+unlock in `finally` around `wp_insert_post`, `wp_after_insert_post`, WordPress
+`shutdown`, or an early PHP shutdown callback. Actual Web SAPI tail ordering,
+fatal/process exit and file effects need independent proof. Database disconnect
+must not release this gate while the native process can continue.
+
+There is no implicit shared-to-exclusive upgrade, lock on a second inode, or
+writer exception based only on actor identity. An eventual writer router must
+enter exclusive admission before target work; if it drops bootstrap shared
+admission first, no target effect or reusable decision may precede that drop.
+All checks restart after exclusive acquisition. The private CLI fixture does not
+prove that future HTTP router.
+
+The control file belongs in stable plugin-managed application storage beneath
+`WP_CONTENT_DIR`, outside uploads, temporary storage and the replaceable plugin
+directory. It contains no credential or article content. Creation, permissions,
+canonical path, regular-file type, link count and handle/path inode identity
+must be checked; ordinary upgrade, deactivation and uninstall must not replace
+or delete a live control inode. An inode left on disk does not by itself keep
+inactive plugin code running.
+
+The candidate waits at most three monotonic seconds using nonblocking attempts.
+Open/identity/lock failure or timeout refuses admission before target effects;
+it does not bypass the gate, silently change engines or retry business writes.
+A busy public reader can cause a safe writer timeout; writer fairness is not
+promised. A hung holder prevents admission until it exits or the request times
+out. Process exit releases its OS lock; it does not prove a business transaction
+committed. A disconnected client is not evidence that PHP has already ended.
+
+Inside exclusive admission, retain the existing lock order: unique operation
+record, parent/ownership state, then verified resource IDs in ascending order.
+Use the non-reconnecting `TransactionDatabase` connection for every protected
+business SQL statement. Freshly read identity, core capabilities, unique writer,
+persistent epoch, revision/base and referenced resource state from storage after
+admission and row locking. Do not use old capability results or object caches.
+Hold admission through exact commit/readback or rollback/outcome classification
+and the rest of the request's protected tail.
+
+The admission lock is not a database transaction or filesystem transaction.
+It protects against cooperating admitted writers only. Native wpdb reconnect
+may continue while its shared OS lock remains held; a NotePress transaction must
+never reconnect/retry a business statement. Connection loss or an uncertain
+COMMIT keeps operation recovery pending until an independent exact read proves
+the outcome. An observation that a connection vanished is not a rollback receipt.
+
+### Atomic owner and media relationship
+
+The minimal reverse relationship is `(post_id, writer_epoch, attachment_id)`,
+unique on all three fields and indexed by attachment ID. IDs come only from
+fresh accepted Snapshot/Render results, including the selected featured image.
+Never accept a caller's unverified ID list, scan unrelated uploads/articles,
+download external images, or infer references from arbitrary Markdown regexes.
+
+In one controlled InnoDB operation under exclusive admission, maintain:
+
+- One authoritative owner and persistent generation for the post.
+- Its effective work/public versions and their verified media-ID union.
+- The exact reverse rows and an owner/epoch completeness record bound to those
+  versions, the sorted union, its count and digest.
+- The unique operation result needed to recover that same change.
+
+A work replacement removes only references absent from both effective work and
+public versions. Ownership transfer/freeze/release and epoch transitions update
+or invalidate the matching effective relationships in that same operation.
+History and source are retained. Failure before commit must not leave a new
+owner without its complete index or a completed operation with partial state.
+No adopt-first/background-backfill window is allowed.
+
+A positive reference may immediately deny native mutation. A negative answer
+requires proving coverage of **all current managed owner/epoch pairs**, not only
+owners found by the attachment query. Missing, malformed, duplicate, stale or
+inconsistent ownership/completeness data refuses the mutation. Empty/unbuilt
+tables and unmatched rows do not establish “unreferenced”; historical managed
+objects without an index remain unavailable until explicitly reconciled.
+Counts/digests alone cannot replace provenance from the verified snapshots.
+
+The handoff epoch is monotonic and survives release as an authoritative
+tombstone/high-water record. Re-adoption cannot reuse generation zero or a prior
+generation, even if the article bytes have returned to an old baseline. Otherwise
+an old adoption intent can match again after release. The current owner-v1
+snapshot's absent-marker `epoch: 0` is only its read-only representation;
+it is not a persistent epoch authority. Product schema, discovery and write
+requests must resolve this distinction before external ownership writing.
+
+### Remaining product gates
+
+This candidate is limited to an explicitly verified single-host local filesystem
+with one shared control inode, an active eligible NotePress bootstrap, the
+inspected native entry points and the supported database/cache configuration.
+CLI `function_exists('flock')`, a successful local lock or a container name does
+not establish that topology. NFS/multiple web nodes and unknown deployment modes
+must not advertise this write guarantee.
+
+Ordinary plugin loading cannot retroactively admit requests that loaded before
+first activation/upgrade, or requests that skip NotePress while it is disabled,
+missing, paused in recovery mode or bypassed by early trusted PHP. Before a
+product writer opens, it needs a concrete supported cutover/drain and lifecycle
+contract; waiting `max_execution_time` alone is not such proof. Retaining data on
+deactivation is separate from maintaining native write protection. Do not claim
+protection while the responsible code is absent.
+
+The private controlled-runtime proof, if passing, establishes only its recorded
+Apache/CLI overlap, failure and fixture-transaction cases. General-host detection,
+live activation/upgrade/recovery behavior, the HTTP exclusive-writer entry,
+actual product schema/index guards and media entry coverage remain separate
+implementation/acceptance gates. Keep external writes closed until those
+prerequisites are resolved; do not fill the gaps with a generic lock framework.
