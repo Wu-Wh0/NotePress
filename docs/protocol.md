@@ -110,6 +110,47 @@ gates. This endpoint does not complete lifecycle recovery or enable writers.
 `wordpress/tests/changes.php` exercises real registered REST dispatch in the
 isolated CLI test site; it is not HTTP authentication or UI acceptance.
 
+## Accepted consistency contract
+
+The confirmed product contract preserves every NotePress-accepted complete
+work/source version and exact operation result, and detects divergent native
+state for explicit reconciliation. Ordinary enable/disable remains supported.
+A native request that never loaded NotePress may commit after reactivation;
+its late commit is a new native change, not proof that an earlier NotePress
+operation rolled back. The product does not promise to exclude every such
+late public overwrite or require persistent MU code, host-wide draining or
+additional author runtimes to do so.
+
+On the next selected-article check, compare the complete current native state
+with the retained accepted base and publication association. A mismatch revokes
+current source correspondence and old preview/publication eligibility, while
+preserving their historical versions and operation identities. Show the
+divergence for explicit alignment. Do not automatically merge, rebase, replay,
+replace an operation or overwrite native content from the retained Markdown.
+A committed publication result remains historical evidence, not a statement
+that current public state still matches it.
+
+NotePress-controlled writes must still serialize their own competing changes
+and enforce current identity/permissions, site/article/owner/epoch,
+revision/base, exact request binding and duplicate prevention. Preserve complete
+accepted versions and the exact result atomically within the supported database
+boundary, classify uncertain commits without blind retry, and accurately read
+back before reporting success. Native/resource observations and source/preview
+qualification must be freshly checked; repeated reads or a native digest are
+not a universal CAS guarantee.
+
+Active plugin guards remain required for their supported native entry points.
+They do not establish that a request which skipped the plugin participated in
+NotePress locking. File, core-hook and external effects retain their explicit
+limits. Shared resource/index maintenance still needs matching implementation
+and verification; it cannot infer unused media from incomplete history.
+
+This decision defines the implementation target, not a passed writer or
+lifecycle test. Work/adopt/preview/publish capabilities remain closed until
+their implementations and acceptance pass. The separate existing-blog
+dual-store migration still requires unique responsibility, preserved protection
+and a verified cutover; this contract does not relax that migration boundary.
+
 ## Selected-article reconciliation contract (not implemented)
 
 The change check above is an observation, not a reconciliation service. This
@@ -254,9 +295,10 @@ resolution without manufacturing an idempotency guarantee.
 Fresh reads and confirmations are required on returning to an operation;
 activation hooks, old previews and management markers cannot renew an intent.
 Normal enable/disable and retained data do not guarantee that earlier native
-or plugin requests have drained. In-flight writes and complete media/owner
-maintenance still need a separate verified writer boundary before any external
-save, adoption, preview qualification or publication can be enabled.
+or plugin requests have drained. Implement the accepted consistency contract
+above for late native changes, and verify controlled-write serialization and
+complete media/owner maintenance before enabling external save, adoption,
+preview qualification or publication.
 
 ## Internal native-state observation
 
@@ -651,9 +693,11 @@ The following records a conditional admission/media approach investigated before
 the normal enable/disable lifecycle direction above was confirmed. It is not a
 requirement to install MU code, retain executing protection after deactivation,
 or stop a host for ordinary plugin activation. Its technical observations remain
-limited to admitted requests and the stated runtime conditions; a future writer
-still needs a concrete lifecycle and concurrency contract. It is not an additional
-implemented endpoint or protection claim. The shipped candidate has no request
+limited to admitted requests and the stated runtime conditions. The stronger
+exclusion guarantee below is a conditional investigation, not a requirement of
+the accepted consistency contract above. Its shared/exclusive admission and
+cutover/drain rules do not become ordinary plugin writer prerequisites.
+It is not an additional implemented endpoint or protection claim. The shipped candidate has no request
 admission or media reverse index. Its external write, work, preview and publish
 flags stay false. A private fixture proof cannot authorize those flags.
 
@@ -824,7 +868,7 @@ snapshot's absent-marker `epoch: 0` is only its read-only representation;
 it is not a persistent epoch authority. Product schema, discovery and write
 requests must resolve this distinction before external ownership writing.
 
-### Remaining product gates
+### Limits of the investigated stronger guarantee
 
 This candidate is limited to an explicitly verified single-host local filesystem
 with one shared control inode, an active eligible NotePress bootstrap, the
@@ -836,8 +880,10 @@ must not advertise this write guarantee.
 Ordinary plugin loading cannot retroactively admit requests that loaded before
 first activation/upgrade, or requests that skip NotePress while it is disabled,
 missing, paused in recovery mode or bypassed by early trusted PHP. Before a
-product writer opens, it needs a concrete supported cutover/drain and lifecycle
-contract; waiting `max_execution_time` alone is not such proof. Retaining data on
+writer could claim this stronger exclusion guarantee, it would need a concrete
+supported cutover/drain and lifecycle proof; waiting `max_execution_time` alone
+is not such proof. The accepted product contract instead preserves versions
+and detects divergent native state. Retaining data on
 deactivation is separate from maintaining native write protection. Do not claim
 protection while the responsible code is absent.
 
@@ -860,5 +906,7 @@ The private controlled-runtime proof, if passing, establishes only its recorded
 Apache/CLI overlap, failure and fixture-transaction cases. General-host detection,
 live activation/upgrade/recovery behavior, the product HTTP writer and its whole
 call chain, actual product schema/index guards and media entry coverage remain
-separate implementation/acceptance gates. Keep external writes closed until those
-prerequisites are resolved; do not fill the gaps with a generic lock framework.
+separate implementation/acceptance gates. External writes remain closed until
+the accepted controlled-write and reconciliation requirements are implemented
+and verified. Do not make this investigation's stronger exclusion guarantee a
+product prerequisite or fill its gaps with a generic lock framework.
