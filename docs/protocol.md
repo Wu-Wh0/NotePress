@@ -556,6 +556,51 @@ replacement. Runtime validation must distinguish this internal persistence
 slice from publication/source association, media mutation guards, external
 HTTP/HTTPS writers, preview, enable/disable and paired UI acceptance.
 
+### Supported native attachment preflight
+
+The candidate adds bounded native attachment preflight protection, with every
+external writer and `media_write` still unavailable. A negative reference
+observation enumerates the union of all non-released durable authorities and
+all owner markers, without filtering by the current actor. Both sides must
+agree on active ownership, epoch, immutable complete version, and exact
+current public/work union with its count and digest. Missing, duplicated,
+unsupported, corrupt or stale records refuse. Released historical index rows
+do not establish current managed use.
+
+The native public state and work media are freshly observed against their
+retained manifests. The integrity collector does not impersonate other authors
+or grant access to their work: ordinary selected-post readers and writers keep
+their original author authorization. Its internal raw native observation is
+not an endpoint. Existing media read permissions still apply; an unreadable
+resource makes the global negative observation unavailable. Recursive permission
+fallback cannot start another scan: re-entry refuses without bypassing media
+read permission, and the scan boundary resets on every exit. At most 128
+current owner IDs are considered, with a three-second elapsed budget checked
+between owners. These budgets fail closed and do not preempt a library or
+filesystem call. Changed owner membership or authority rows during the scan
+also refuse; repeated observations are not atomic global permission.
+
+Referenced attachments, or an unavailable completeness observation, refuse
+native attachment edit/delete capabilities, REST attachment post updates,
+the core post-update preflight, trash/restore preflights and the separate
+permanent attachment-delete preflight before row/meta/file deletion. Standard
+image editor save/scale/restore checks `edit_post` before invoking image
+mutation, so its supported entry is also blocked. New native uploads remain
+on their ordinary creation path; no media writer is added.
+
+This is preflight protection at those active-plugin entry points. It does not
+wrap arbitrary trusted-PHP metadata/image/file functions, direct SQL, requests
+already past a check, or plugin-absent requests. It is not a lock around all
+native effects or a universal native/file CAS. Controlled media writers and
+publication/source association still need their own serialization, guards,
+fresh checks and corresponding acceptance before writers can open.
+
+The real-core test retains older malformed synthetic owners. Its real full-site
+scan must refuse negative observations. Healthy branches isolate only the new
+fixture owner/authority enumeration; subsequent version/index/resource and
+permission checks remain real. Such fixture-scoped allow results are not a
+healthy full-site negative proof.
+
 ### Internal release and monotonic re-adoption
 
 Release uses `np-work-request-v1` with `action=release-work`, `content=null`,

@@ -53,7 +53,13 @@ metadata writes for active/frozen or invalid NotePress owner records. Owner/sour
 metadata cannot be written through native metadata APIs on ordinary posts.
 Paired article reads retain the author's original core permissions and report a
 read-only mode without claiming the article is unmanaged. No external ownership
-writer, adoption API, media protection or adoption-race lock is implemented.
+writer, adoption API or adoption-race lock is implemented.
+Bounded attachment preflight checks the full current managed reference set.
+Referenced media or incomplete/stale observations refuse supported edit/delete
+capabilities, REST/post updates and attachment lifecycle entry points.
+New native uploads retain their normal creation path. These preflights do not
+wrap arbitrary trusted-PHP metadata/image/file functions or provide universal
+native/file CAS. External media and article writers remain unavailable.
 The internal paired service can release ownership while retaining complete
 work/history and a durable epoch tombstone; explicit re-adoption advances the
 epoch and validates newly confirmed content. Ordinary plugin enable/disable

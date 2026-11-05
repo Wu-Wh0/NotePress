@@ -85,7 +85,8 @@ $uploads = wp_upload_dir();
 verify(empty($uploads['error']) && wp_mkdir_p($uploads['basedir'] . '/' . $run), 'new_image_directory');
 $images = [];
 $paths = [];
-foreach (['public', 'work'] as $label) {
+$image_labels = ($argv[1] ?? '') === 'media-guards' ? ['public', 'work', 'unrelated'] : ['public', 'work'];
+foreach ($image_labels as $label) {
     $relative = $run . '/' . $label . '.png';
     $path = $uploads['basedir'] . '/' . $relative;
     $bytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jE9sAAAAASUVORK5CYII=', true);
@@ -142,6 +143,10 @@ $state = static function () use ($wpdb, $posts, $images, $actors, $paths, $term_
     verify($wpdb->last_error === '', 'fixture_state_read');
     return hash('sha256', serialize($data));
 };
+if (in_array($argv[1] ?? '', ['media-guards', 'media-reentry'], true)) {
+    require __DIR__ . '/media-guards.php';
+    exit;
+}
 if (($argv[1] ?? '') === 'owner-epoch') {
     require __DIR__ . '/owner-epoch.php';
     exit;

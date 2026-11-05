@@ -12,10 +12,20 @@ function ordinary_post($post_id) {
 }
 
 function protected_post($post_id) {
+    global $wpdb;
+    $previous = null;
     try {
+        if (get_post_type($post_id) === 'attachment') {
+            $previous = $wpdb->suppress_errors(true);
+            return \NotePress\PairedWork\media_protected($post_id);
+        }
         return ordinary_post($post_id) && \NotePress\Snapshot\owner($post_id)->managed;
     } catch (\Throwable $failure) {
         return true;
+    } finally {
+        if ($previous !== null) {
+            $wpdb->suppress_errors($previous);
+        }
     }
 }
 
@@ -185,6 +195,9 @@ function reject_rest_update($prepared, $request) {
     }
     foreach ([(int) ($request['id'] ?? 0), (int) ($prepared->ID ?? 0)] as $post_id) {
         if ($post_id > 0 && protected_post($post_id)) {
+            if (get_post_type($post_id) === 'attachment') {
+                return new \WP_Error('notepress_managed_media', 'NotePress cannot safely change this attachment. Check managed article references first.', ['status' => 409]);
+            }
             return new \WP_Error('notepress_managed_post', 'NotePress is protecting this article. Native editing is disabled until its ownership is resolved through the NotePress workflow.', ['status' => 409]);
         }
     }
@@ -313,8 +326,9 @@ function register_hooks() {
     add_filter('map_meta_cap', __NAMESPACE__ . '\\map_capabilities', PHP_INT_MAX, 4);
     add_action('load-edit-tags.php', __NAMESPACE__ . '\\reject_bulk_term_delete');
     add_filter('rest_pre_insert_post', __NAMESPACE__ . '\\reject_rest_update', PHP_INT_MAX, 2);
+    add_filter('rest_pre_insert_attachment', __NAMESPACE__ . '\\reject_rest_update', PHP_INT_MAX, 2);
     add_filter('wp_insert_post_empty_content', __NAMESPACE__ . '\\reject_post_update', PHP_INT_MAX, 2);
-    foreach (['pre_trash_post', 'pre_untrash_post', 'pre_delete_post'] as $hook) {
+    foreach (['pre_trash_post', 'pre_untrash_post', 'pre_delete_post', 'pre_delete_attachment'] as $hook) {
         add_filter($hook, __NAMESPACE__ . '\\reject_lifecycle', PHP_INT_MAX, 2);
     }
     foreach (['add_post_metadata', 'update_post_metadata'] as $hook) {
