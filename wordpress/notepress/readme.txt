@@ -28,8 +28,13 @@ licenses. It validates a bounded Markdown/formula subset and canonical media
 references, emits strict MathML and refuses substantive native KSES loss.
 PHP intl/dom/mbstring are required; discovery reports missing extensions.
 It provides no external render/write route, preview eligibility or publication.
-GET capabilities, paginated metadata, single-post reading and a selected-post
-change check are provided. The change check compares an optional complete
+GET capabilities, paginated metadata, single-post reading, exact complete-work
+operation recovery and a selected-post change check are provided.
+Operation recovery requires the original request hash and current object
+permissions, and returns only a validated historical np-work-result-v1. Missing
+or refused results do not prove rollback or safe retry. Old text-only operation
+schemas are not exposed. Recovery never saves, replays or renews a write intent.
+The change check compares an optional complete
 np-public-v1 baseline against a fresh accepted snapshot. Its result is only an
 observation and always reports write_authorized=false; it cannot rebase work,
 grant publishing rights or prevent later concurrent changes.
