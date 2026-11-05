@@ -147,8 +147,9 @@ this contract does not extend the current Snapshot schema or its accepted
 inputs. In particular, the current collector still refuses
 `_notepress_public_source`.
 
-The following representation is a planned writer prerequisite, not a persisted
-schema or newly supported reader:
+The following representation is a writer prerequisite. The internal native-state
+observation below implements only its read-only native component; paired
+persistence and source qualification are not implemented:
 
 | Object | Required meaning |
 | --- | --- |
@@ -191,8 +192,8 @@ legacy rows and their request/result bytes; unsupported or incomplete history
 requires explicit alignment, not relabeling, default empty fields or automatic
 backfill. First alignment may establish an explicitly confirmed private work
 base, but cannot manufacture a publication event or current public source.
-No new publication, association persistence, native-state collector, migration,
-source reader or discovery version is implemented by this contract.
+No new publication, association persistence, migration, source reader or
+discovery version is implemented by this correspondence contract.
 
 When the recorded public state no longer matches the current accepted snapshot,
 preserve the source and work as historical material, but do not label them the
@@ -256,6 +257,33 @@ Normal enable/disable and retained data do not guarantee that earlier native
 or plugin requests have drained. In-flight writes and complete media/owner
 maintenance still need a separate verified writer boundary before any external
 save, adoption, preview qualification or publication can be enabled.
+
+## Internal native-state observation
+
+`NotePress\Snapshot\read_native_state(site, post_id)` reuses the existing
+permission-checked, twice-collected public Snapshot. It propagates that reader's
+typed failures, including unsupported retained source/owner records and unstable
+native/resources. No permissions, source support or current-state guarantees are
+expanded by dropping control fields from the new digest.
+
+Success returns `schema=np-native-state-v1`, `snapshot`, `fingerprint` and
+`write_authorized=false`. The canonical snapshot has
+`domain=notepress-native-state`, `schema=np-native-state-v1`, the observed
+`content_rules`, site/article binding and all supported `native`, `terms` and
+`media` values. It excludes the old owner's control envelope and source
+placeholder. The fingerprint is `np-native-state-v1:sha256:` over those exact
+canonical bytes. Existing `np-public-v1` bytes and behavior are unchanged.
+
+This is only an internal observation for the planned source/work bases.
+Owner/epoch changes remain separate qualification checks; a native fingerprint
+cannot authorize a writer, establish source provenance or renew a preview.
+There is no new endpoint, persistent record or discovery version. The full
+public reader still checks supported owner/source state, so this is not a
+bypass for an invalid control record. No source association is implemented.
+
+`wordpress/tests/native-state.php` is the focused real-core integration entry.
+Actual writer freshness/atomicity, lifecycle, HTTP/HTTPS and paired UI remain
+separate gates; repeated collection is not CAS.
 
 ## Internal authoritative rendering candidate
 
