@@ -1,0 +1,533 @@
+<?php
+
+namespace NotePress\PairedWork;
+
+use NotePress\Storage\Failure;
+use function NotePress\Storage\{authorize, encode, error, row, sql};
+
+defined('ABSPATH') || exit;
+
+final class ValidationFailure extends \RuntimeException {
+    public function __construct(public \WP_Error $error) {}
+}
+
+function checked($result) {
+    if (is_wp_error($result)) {
+        throw new ValidationFailure($result);
+    }
+    return $result;
+}
+
+function tables() {
+    global $wpdb;
+    return [
+        'articles' => $wpdb->prefix . 'notepress_articles',
+        'versions' => $wpdb->prefix . 'notepress_versions',
+        'references' => $wpdb->prefix . 'notepress_references',
+    ];
+}
+
+function require_schema() {
+    global $wpdb;
+    $tables = tables();
+    $names = array_merge([$wpdb->posts, $wpdb->postmeta, $wpdb->terms,
+        $wpdb->term_taxonomy, $wpdb->term_relationships, \NotePress\Storage\table()], array_values($tables));
+    $placeholders = implode(',', array_fill(0, count($names), '%s'));
+    $engines = row($wpdb->prepare(
+        "SELECT COUNT(*) AS total FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN ($placeholders)", ...$names
+    ));
+    if (!$engines || (int) $engines['total'] !== count($names)) {
+        throw new Failure('storage_unavailable', 503);
+    }
+    foreach ([
+        [$tables['articles'], 'PRIMARY', ['post_id']],
+        [$tables['versions'], 'PRIMARY', ['actor_id', 'operation_id']],
+        [$tables['versions'], 'work_revision', ['post_id', 'writer_epoch', 'revision']],
+        [$tables['references'], 'PRIMARY', ['post_id', 'writer_epoch', 'attachment_id']],
+        [\NotePress\Storage\table(), 'PRIMARY', ['actor_id', 'operation_id']],
+    ] as [$table, $name, $columns]) {
+        $indexes = \NotePress\Snapshot\rows($wpdb->prepare("SHOW INDEX FROM $table WHERE Key_name=%s", $name));
+        if (array_column($indexes, 'Column_name') !== $columns ||
+            array_unique(array_column($indexes, 'Non_unique')) !== ['0']) {
+            throw new Failure('schema_mismatch', 503);
+        }
+    }
+    $payloads = \NotePress\Snapshot\rows("SHOW COLUMNS FROM {$tables['versions']} WHERE Field IN ('native_json','content_json')");
+    if (count($payloads) !== 2 || array_unique(array_column($payloads, 'Type')) !== ['longblob']) {
+        throw new Failure('schema_mismatch', 503);
+    }
+}
+
+function install_schema() {
+    global $wpdb;
+    $previous = $wpdb->suppress_errors(true);
+    try {
+        if (is_multisite()) {
+            throw new Failure('multisite_unsupported', 409);
+        }
+        \NotePress\Storage\require_idle_connection();
+        $tables = tables();
+        $charset = $wpdb->get_charset_collate();
+        sql("CREATE TABLE IF NOT EXISTS {$tables['articles']} (
+            post_id BIGINT UNSIGNED NOT NULL,
+            site_binding VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            actor_id BIGINT UNSIGNED NOT NULL,
+            writer_epoch BIGINT UNSIGNED NOT NULL,
+            state VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            revision BIGINT UNSIGNED NOT NULL,
+            work_operation VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            reference_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            reference_count INT UNSIGNED NOT NULL,
+            PRIMARY KEY (post_id)
+        ) ENGINE=InnoDB $charset");
+        sql("CREATE TABLE IF NOT EXISTS {$tables['versions']} (
+            actor_id BIGINT UNSIGNED NOT NULL,
+            operation_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            site_binding VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            post_id BIGINT UNSIGNED NOT NULL,
+            writer_epoch BIGINT UNSIGNED NOT NULL,
+            revision BIGINT UNSIGNED NOT NULL,
+            native_base VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            content_digest VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            native_json LONGBLOB NOT NULL,
+            content_json LONGBLOB NOT NULL,
+            PRIMARY KEY (actor_id, operation_id),
+            UNIQUE KEY work_revision (post_id, writer_epoch, revision)
+        ) ENGINE=InnoDB $charset");
+        sql("CREATE TABLE IF NOT EXISTS {$tables['references']} (
+            post_id BIGINT UNSIGNED NOT NULL,
+            writer_epoch BIGINT UNSIGNED NOT NULL,
+            attachment_id BIGINT UNSIGNED NOT NULL,
+            public_reference TINYINT UNSIGNED NOT NULL,
+            work_reference TINYINT UNSIGNED NOT NULL,
+            PRIMARY KEY (post_id, writer_epoch, attachment_id)
+        ) ENGINE=InnoDB $charset");
+        require_schema();
+        return true;
+    } catch (\Throwable $failure) {
+        return error($failure);
+    } finally {
+        $wpdb->suppress_errors($previous);
+    }
+}
+
+function keys_equal($value, $expected) {
+    $keys = is_array($value) ? array_keys($value) : [];
+    sort($keys, SORT_STRING);
+    return $keys === $expected;
+}
+
+function request_hash($request) {
+    if (!keys_equal($request, ['action', 'actor', 'base', 'content', 'expected_content_digest', 'expected_epoch',
+            'expected_revision', 'operation_id', 'post', 'schema', 'site']) ||
+        $request['schema'] !== 'np-work-request-v1' ||
+        !in_array($request['action'], ['adopt-work', 'save-work'], true) ||
+        !is_string($request['site']) || !preg_match('/^np-home-sha256:[a-f0-9]{64}$/D', $request['site']) ||
+        !is_int($request['actor']) || $request['actor'] < 1 ||
+        !is_int($request['post']) || $request['post'] < 1 ||
+        !is_string($request['operation_id']) || !preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $request['operation_id']) ||
+        !is_string($request['base']) || !preg_match('/^np-native-state-v1:sha256:[a-f0-9]{64}$/D', $request['base']) ||
+        !is_string($request['expected_content_digest']) ||
+        !preg_match('/^np-content-v2:sha256:[a-f0-9]{64}$/D', $request['expected_content_digest']) ||
+        !is_int($request['expected_epoch']) || $request['expected_epoch'] < 0 || $request['expected_epoch'] === PHP_INT_MAX ||
+        !is_int($request['expected_revision']) || $request['expected_revision'] < 0 || $request['expected_revision'] === PHP_INT_MAX ||
+        !keys_equal($request['content'], ['excerpt', 'markdown', 'terms', 'title']) ||
+        !keys_equal($request['content']['terms'], ['category', 'post_tag'])) {
+        throw new Failure('invalid_request', 422);
+    }
+    \NotePress\Storage\snapshot([
+        'markdown' => $request['content']['markdown'], 'title' => $request['content']['title'],
+        'excerpt' => $request['content']['excerpt'], 'terms' => [], 'media' => [],
+    ]);
+    $total = 0;
+    foreach ($request['content']['terms'] as $ids) {
+        if (!is_array($ids) || !array_is_list($ids)) {
+            throw new Failure('invalid_request', 422);
+        }
+        $total += count($ids);
+        foreach ($ids as $id) {
+            if (!is_int($id) || $id < 1) {
+                throw new Failure('invalid_request', 422);
+            }
+        }
+    }
+    if ($total > 128) {
+        throw new Failure('invalid_request', 422);
+    }
+    $value = $request;
+    $value['content'] = (object) $value['content'];
+    $value['content']->terms = (object) $value['content']->terms;
+    return hash('sha256', \NotePress\Snapshot\canonical((object) $value));
+}
+
+function version($site, $post_id, $actor, $operation_id) {
+    global $wpdb;
+    $table = tables()['versions'];
+    $stored = row($wpdb->prepare("SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s", $actor, $operation_id));
+    if (!$stored || $stored['site_binding'] !== $site || (int) $stored['post_id'] !== $post_id ||
+        \NotePress\Snapshot\integer($stored['actor_id']) !== $actor ||
+        \NotePress\Snapshot\integer($stored['writer_epoch']) < 1 ||
+        \NotePress\Snapshot\integer($stored['revision']) < 1) {
+        throw new Failure('version_unavailable', 409);
+    }
+    $content = json_decode($stored['content_json'], false, 32, JSON_THROW_ON_ERROR);
+    $native = json_decode($stored['native_json'], false, 32, JSON_THROW_ON_ERROR);
+    $content_keys = $content instanceof \stdClass ? get_object_vars($content) : null;
+    if (!keys_equal($content_keys, ['domain', 'excerpt', 'formulas', 'html', 'markdown', 'media',
+            'render_version', 'schema', 'terms', 'title']) ||
+        $content->domain !== 'notepress-complete-content' || $content->schema !== 'np-content-v2' ||
+        !$native instanceof \stdClass || ($native->domain ?? null) !== 'notepress-native-state' ||
+        ($native->schema ?? null) !== 'np-native-state-v1' ||
+        ($native->site ?? null) !== $site || ($native->post_id ?? null) !== $post_id ||
+        $stored['content_digest'] !== 'np-content-v2:sha256:' . hash('sha256', \NotePress\Snapshot\canonical($content)) ||
+        $stored['native_base'] !== 'np-native-state-v1:sha256:' . hash('sha256', \NotePress\Snapshot\canonical($native))) {
+        throw new Failure('version_unavailable', 409);
+    }
+    return [
+        'schema' => 'np-work-version-v1', 'site' => $site, 'post' => $post_id, 'actor' => $actor,
+        'operation_id' => $operation_id, 'writer_epoch' => (int) $stored['writer_epoch'],
+        'revision' => (int) $stored['revision'], 'base' => $stored['native_base'],
+        'content_digest' => $stored['content_digest'], 'content' => $content, 'native' => $native,
+    ];
+}
+
+function references($site, $post_id, $epoch, $work) {
+    $entries = [];
+    foreach (['public_reference' => $work['native']->media, 'work_reference' => $work['content']->media] as $role => $media) {
+        foreach ($media as $item) {
+            $id = \NotePress\Snapshot\integer($item->id);
+            $entries[$id] ??= ['attachment_id' => $id, 'public_reference' => false, 'work_reference' => false];
+            $entries[$id][$role] = true;
+        }
+    }
+    ksort($entries, SORT_NUMERIC);
+    $entries = array_values($entries);
+    $manifest = (object) [
+        'schema' => 'np-media-index-v1', 'site' => $site, 'post' => $post_id, 'writer_epoch' => $epoch,
+        'base' => $work['base'], 'content_digest' => $work['content_digest'],
+        'entries' => array_map(static fn($entry) => (object) $entry, $entries),
+    ];
+    return ['entries' => $entries, 'hash' => hash('sha256', \NotePress\Snapshot\canonical($manifest))];
+}
+
+function current_work($site, $post_id, $article) {
+    global $wpdb;
+    $owner = \NotePress\Snapshot\owner($post_id);
+    if (!$article) {
+        if ($owner->managed) {
+            throw new Failure('owner_authority_unavailable', 409);
+        }
+        return null;
+    }
+    $epoch = \NotePress\Snapshot\integer($article['writer_epoch']);
+    if ($article['site_binding'] !== $site || (int) $article['actor_id'] !== get_current_user_id() ||
+        $article['state'] !== 'active' || !$owner->managed || $owner->state !== 'active' ||
+        $owner->epoch !== $epoch || $epoch < 1) {
+        throw new Failure('owner_authority_unavailable', 409);
+    }
+    $work = version($site, $post_id, get_current_user_id(), $article['work_operation']);
+    if ($work['writer_epoch'] !== $epoch || $work['revision'] !== \NotePress\Snapshot\integer($article['revision'])) {
+        throw new Failure('version_unavailable', 409);
+    }
+    $index = references($site, $post_id, $epoch, $work);
+    $table = tables()['references'];
+    $actual = \NotePress\Snapshot\rows($wpdb->prepare(
+        "SELECT attachment_id,public_reference,work_reference FROM $table
+        WHERE post_id=%d AND writer_epoch=%d ORDER BY attachment_id", $post_id, $epoch
+    ));
+    foreach ($actual as &$entry) {
+        $entry['attachment_id'] = \NotePress\Snapshot\integer($entry['attachment_id']);
+        foreach (['public_reference', 'work_reference'] as $role) {
+            if (!in_array($entry[$role], ['0', '1'], true)) {
+                throw new Failure('reference_index_unavailable', 409);
+            }
+            $entry[$role] = $entry[$role] === '1';
+        }
+    }
+    unset($entry);
+    if ($actual !== $index['entries'] || $article['reference_hash'] !== $index['hash'] ||
+        \NotePress\Snapshot\integer($article['reference_count']) !== count($actual)) {
+        throw new Failure('reference_index_unavailable', 409);
+    }
+    return $work;
+}
+
+function read_work($site, $post_id) {
+    global $wpdb;
+    try {
+        if (!is_string($site) || !is_int($post_id) || $post_id < 1) {
+            throw new Failure('invalid_request', 422);
+        }
+        authorize($site, row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id)));
+        $table = tables()['articles'];
+        $article = row($wpdb->prepare("SELECT * FROM $table WHERE post_id=%d", $post_id));
+        $work = current_work($site, $post_id, $article);
+        $native = checked(\NotePress\Snapshot\read_native_state($site, $post_id));
+        if (row($wpdb->prepare("SELECT * FROM $table WHERE post_id=%d", $post_id)) !== $article ||
+            encode(current_work($site, $post_id, $article)) !== encode($work)) {
+            throw new Failure('work_unstable', 409);
+        }
+        return [
+            'schema' => 'np-work-state-v1', 'site' => $site, 'actor' => get_current_user_id(), 'post' => $post_id,
+            'work' => $work, 'current' => $native,
+            'comparison' => !$work ? 'baseline-required' : ($work['base'] === $native['fingerprint'] ? 'matches' : 'changed'),
+            'public_source' => null, 'write_authorized' => false,
+        ];
+    } catch (ValidationFailure $failure) {
+        return $failure->error;
+    } catch (\Throwable $failure) {
+        return error($failure);
+    }
+}
+
+function operation_result($entry, $site, $post_id, $operation_id, $request_hash) {
+    if (!$entry) {
+        throw new Failure('pending', 503);
+    }
+    \NotePress\Storage\require_operation_request($entry, $request_hash);
+    if ($entry['site_binding'] !== $site || (int) $entry['post_id'] !== $post_id ||
+        (int) $entry['actor_id'] !== get_current_user_id() || $entry['operation_id'] !== $operation_id) {
+        throw new Failure('operation_binding_conflict', 409);
+    }
+    if ($entry['state'] !== 'complete') {
+        throw new Failure('pending', 503);
+    }
+    $result = json_decode($entry['result_json'], true, 32, JSON_THROW_ON_ERROR);
+    if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'operation_id', 'post',
+            'request_hash', 'revision', 'schema', 'site', 'writer_epoch']) ||
+        $result['schema'] !== 'np-work-result-v1' ||
+        !in_array($result['action'], ['adopt-work', 'save-work'], true)) {
+        throw new Failure('operation_schema_unsupported', 409);
+    }
+    $work = version($site, $post_id, get_current_user_id(), $operation_id);
+    foreach (['site', 'actor', 'post', 'operation_id', 'base', 'content_digest', 'writer_epoch', 'revision'] as $key) {
+        if ($result[$key] !== $work[$key]) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+    }
+    if ($result['request_hash'] !== $request_hash) {
+        throw new Failure('operation_payload_conflict', 409);
+    }
+    return $result;
+}
+
+function read_operation($site, $post_id, $operation_id, $request_hash) {
+    global $wpdb;
+    try {
+        if (!is_string($site) || !is_int($post_id) || $post_id < 1 ||
+            !is_string($operation_id) || !preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $operation_id) ||
+            !is_string($request_hash) || !preg_match('/^[a-f0-9]{64}$/D', $request_hash)) {
+            throw new Failure('invalid_request', 422);
+        }
+        authorize($site, row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id)));
+        $table = \NotePress\Storage\table();
+        return operation_result(row($wpdb->prepare(
+            "SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s", get_current_user_id(), $operation_id
+        )), $site, $post_id, $operation_id, $request_hash);
+    } catch (\Throwable $failure) {
+        return error($failure);
+    }
+}
+
+function lock_resources($post_id, $native, $content) {
+    global $wpdb;
+    $media = [];
+    $terms = [];
+    $taxonomies = [];
+    foreach ([$native, $content] as $manifest) {
+        foreach ($manifest->media as $item) {
+            $media[$item->id] = $item->id;
+        }
+        foreach ($manifest->terms as $term) {
+            $terms[$term->term_id] = $term->term_id;
+            $taxonomies[$term->term_taxonomy_id] = $term->term_taxonomy_id;
+        }
+    }
+    foreach ([[$wpdb->posts, 'ID', $media], [$wpdb->terms, 'term_id', $terms],
+        [$wpdb->term_taxonomy, 'term_taxonomy_id', $taxonomies]] as [$table, $key, $ids]) {
+        if ($ids) {
+            sort($ids, SORT_NUMERIC);
+            sql("SELECT $key FROM $table WHERE $key IN (" . implode(',', $ids) . ") ORDER BY $key FOR UPDATE");
+        }
+    }
+    if ($media) {
+        sort($media, SORT_NUMERIC);
+        sql("SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id IN (" . implode(',', $media) . ') ORDER BY post_id,meta_id FOR UPDATE');
+    }
+    sql($wpdb->prepare(
+        "SELECT term_taxonomy_id FROM {$wpdb->term_relationships} WHERE object_id=%d ORDER BY term_taxonomy_id FOR UPDATE", $post_id
+    ));
+}
+
+function save_work($request) {
+    global $wpdb;
+    $original = $wpdb;
+    $previous = $original->suppress_errors(true);
+    $scoped = null;
+    $transaction = false;
+    $commit_attempted = false;
+    $cache_ids = [];
+    $result = null;
+    try {
+        $request_hash = request_hash($request);
+        if ($request['actor'] !== get_current_user_id()) {
+            throw new Failure('binding_forbidden', 403);
+        }
+        \NotePress\Storage\require_idle_connection();
+        if (get_class($original) !== 'wpdb' || is_multisite()) {
+            throw new Failure('database_transport_unsupported', 503);
+        }
+        $scoped = new \NotePress\Storage\TransactionDatabase(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+        $scoped->hide_errors();
+        $scoped->suppress_errors(true);
+        if (!$scoped->ready || is_wp_error($scoped->set_prefix($original->prefix))) {
+            throw new Failure('storage_unavailable', 503);
+        }
+        $wpdb = $scoped;
+        require_schema();
+        sql('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        sql('START TRANSACTION');
+        $transaction = true;
+        $operations = \NotePress\Storage\table();
+        $tables = tables();
+        sql($wpdb->prepare(
+            "INSERT INTO $operations (actor_id,operation_id,site_binding,post_id,request_hash,state)
+            VALUES (%d,%s,%s,%d,%s,'pending') ON DUPLICATE KEY UPDATE actor_id=actor_id",
+            $request['actor'], $request['operation_id'], $request['site'], $request['post'], $request_hash
+        ));
+        $entry = row($wpdb->prepare("SELECT * FROM $operations WHERE actor_id=%d AND operation_id=%s FOR UPDATE",
+            $request['actor'], $request['operation_id']));
+        \NotePress\Storage\require_operation_request($entry, $request_hash);
+        $post_id = $request['post'];
+        $cache_ids[] = $post_id;
+        authorize($request['site'], row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d FOR UPDATE", $post_id)));
+        if ($entry['state'] === 'complete') {
+            $result = operation_result($entry, $request['site'], $post_id, $request['operation_id'], $request_hash);
+            sql('ROLLBACK');
+            $transaction = false;
+        } else {
+            sql($wpdb->prepare("SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id=%d ORDER BY meta_id FOR UPDATE", $post_id));
+            $article = row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d FOR UPDATE", $post_id));
+            $existing = current_work($request['site'], $post_id, $article);
+            if (($existing ? 'save-work' : 'adopt-work') !== $request['action']) {
+                throw new Failure('adoption_required', 409);
+            }
+            if (($existing ? $existing['writer_epoch'] : 0) !== $request['expected_epoch']) {
+                throw new Failure('epoch_conflict', 409);
+            }
+            if (($existing ? $existing['revision'] : 0) !== $request['expected_revision']) {
+                throw new Failure('revision_conflict', 409);
+            }
+            if (!$existing && \NotePress\Storage\work($post_id, $request['actor'])) {
+                throw new Failure('legacy_work_requires_reconciliation', 409);
+            }
+            $native = checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id));
+            $prepared = checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
+            lock_resources($post_id, $native['snapshot'], $prepared['content']);
+            $fresh_native = checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id));
+            $fresh_content = checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
+            if (encode($native) !== encode($fresh_native) || encode($prepared) !== encode($fresh_content)) {
+                throw new Failure('content_unstable', 409);
+            }
+            if ($prepared['content_digest'] !== $request['expected_content_digest']) {
+                throw new Failure('content_conflict', 409);
+            }
+            if ($native['fingerprint'] !== $request['base'] || ($existing && $existing['base'] !== $request['base'])) {
+                throw new Failure('base_conflict', 409);
+            }
+            $epoch = $existing ? $existing['writer_epoch'] : 1;
+            $revision = $request['expected_revision'] + 1;
+            sql($wpdb->prepare(
+                "INSERT INTO {$tables['versions']} (actor_id,operation_id,site_binding,post_id,writer_epoch,
+                revision,native_base,content_digest,native_json,content_json) VALUES (%d,%s,%s,%d,%d,%d,%s,%s,%s,%s)",
+                $request['actor'], $request['operation_id'], $request['site'], $post_id, $epoch, $revision,
+                $request['base'], $prepared['content_digest'], encode($native['snapshot']), encode($prepared['content'])
+            ));
+            $work = version($request['site'], $post_id, $request['actor'], $request['operation_id']);
+            $index = references($request['site'], $post_id, $epoch, $work);
+            sql($wpdb->prepare("DELETE FROM {$tables['references']} WHERE post_id=%d AND writer_epoch=%d", $post_id, $epoch));
+            foreach ($index['entries'] as $reference) {
+                sql($wpdb->prepare(
+                    "INSERT INTO {$tables['references']} (post_id,writer_epoch,attachment_id,public_reference,work_reference)
+                    VALUES (%d,%d,%d,%d,%d)", $post_id, $epoch, $reference['attachment_id'],
+                    (int) $reference['public_reference'], (int) $reference['work_reference']
+                ));
+            }
+            if (!$existing) {
+                sql($wpdb->prepare("INSERT INTO {$wpdb->postmeta} (post_id,meta_key,meta_value) VALUES (%d,'_notepress_owner',%s)",
+                    $post_id, encode(['schema' => 'np-owner-v1', 'writer' => 'notepress', 'epoch' => $epoch, 'state' => 'active'])));
+                sql($wpdb->prepare(
+                    "INSERT INTO {$tables['articles']} (post_id,site_binding,actor_id,writer_epoch,state,revision,
+                    work_operation,reference_hash,reference_count) VALUES (%d,%s,%d,%d,'active',%d,%s,%s,%d)",
+                    $post_id, $request['site'], $request['actor'], $epoch, $revision,
+                    $request['operation_id'], $index['hash'], count($index['entries'])
+                ));
+            } else {
+                sql($wpdb->prepare(
+                    "UPDATE {$tables['articles']} SET revision=%d,work_operation=%s,reference_hash=%s,reference_count=%d WHERE post_id=%d",
+                    $revision, $request['operation_id'], $index['hash'], count($index['entries']), $post_id
+                ));
+            }
+            $readback = current_work($request['site'], $post_id,
+                row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d", $post_id)));
+            if (encode($readback) !== encode($work) ||
+                encode(checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id))) !== encode($native)) {
+                throw new Failure('write_readback_failed', 500);
+            }
+            $result = [
+                'schema' => 'np-work-result-v1', 'action' => $request['action'], 'site' => $request['site'],
+                'actor' => $request['actor'], 'post' => $post_id, 'operation_id' => $request['operation_id'],
+                'request_hash' => $request_hash, 'writer_epoch' => $epoch, 'revision' => $revision,
+                'base' => $request['base'], 'content_digest' => $prepared['content_digest'],
+            ];
+            sql($wpdb->prepare("UPDATE $operations SET state='complete',result_json=%s WHERE actor_id=%d AND operation_id=%s",
+                encode($result), $request['actor'], $request['operation_id']));
+            $recorded = row($wpdb->prepare("SELECT * FROM $operations WHERE actor_id=%d AND operation_id=%s",
+                $request['actor'], $request['operation_id']));
+            if (operation_result($recorded, $request['site'], $post_id, $request['operation_id'], $request_hash) !== $result) {
+                throw new Failure('write_readback_failed', 500);
+            }
+            $commit_attempted = true;
+            sql('COMMIT');
+            $transaction = false;
+            if (read_operation($request['site'], $post_id, $request['operation_id'], $request_hash) !== $result) {
+                throw new Failure('pending', 503);
+            }
+        }
+    } catch (\Throwable $failure) {
+        if ($transaction) {
+            try {
+                if ($wpdb->query('ROLLBACK') === false) {
+                    $commit_attempted = true;
+                }
+            } catch (\Throwable $rollback_failure) {
+                $commit_attempted = true;
+            }
+        }
+        $result = $commit_attempted ? new \WP_Error('notepress_internal_pending',
+            'Outcome requires the original operation lookup; do not create a replacement.',
+            ['status' => 503, 'outcome' => 'unknown']) :
+            ($failure instanceof ValidationFailure ? $failure->error : error($failure));
+    } finally {
+        $wpdb = $original;
+        $cleanup_ok = \NotePress\Storage\clear_caches($cache_ids);
+        try {
+            if ($scoped && $scoped->ready && !$scoped->close()) {
+                $cleanup_ok = false;
+            }
+        } catch (\Throwable $close_failure) {
+            $cleanup_ok = false;
+        }
+        $original->suppress_errors($previous);
+        if (!$cleanup_ok) {
+            if (is_wp_error($result)) {
+                $result->add_data(array_merge($result->get_error_data() ?: [], ['cleanup_failed' => true]));
+            } else {
+                $result = new \WP_Error('notepress_internal_pending', 'Outcome requires operation lookup; cleanup failed.',
+                    ['status' => 503, 'outcome' => 'unknown', 'cleanup_failed' => true]);
+            }
+        }
+    }
+    return $result;
+}

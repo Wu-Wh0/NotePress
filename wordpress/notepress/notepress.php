@@ -18,10 +18,15 @@ require_once __DIR__ . '/snapshot.php';
 require_once __DIR__ . '/guards.php';
 require_once __DIR__ . '/render.php';
 require_once __DIR__ . '/content.php';
+require_once __DIR__ . '/paired-work.php';
 Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {
     $result = Storage\install_schema();
+    if (is_wp_error($result)) {
+        wp_die(esc_html($result->get_error_message()));
+    }
+    $result = PairedWork\install_schema();
     if (is_wp_error($result)) {
         wp_die(esc_html($result->get_error_message()));
     }
