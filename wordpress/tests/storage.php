@@ -38,6 +38,17 @@ function owned_fixture($id, $run) {
         get_post_meta($id, '_notepress_test_run', true) === $run, 'owned_fixture');
 }
 
+function expected_request_hash($request) {
+    $normalized = $request;
+    $normalized['snapshot'] = [];
+    foreach (['markdown', 'title', 'excerpt'] as $key) {
+        $normalized['snapshot'][$key] = str_replace(["\r\n", "\r"], "\n", $request['snapshot'][$key]);
+    }
+    $normalized['snapshot'] += ['media' => $request['snapshot']['media'], 'terms' => $request['snapshot']['terms']];
+    ksort($normalized, SORT_STRING);
+    return hash('sha256', \NotePress\Storage\encode($normalized));
+}
+
 $mode = $argv[1] ?? 'main';
 if ($mode === 'worker') {
     $job = json_decode(stream_get_contents(STDIN), true, 32, JSON_THROW_ON_ERROR);
@@ -106,8 +117,78 @@ $updated_request['snapshot']['markdown'] = '';
 $updated = save_work($updated_request);
 verify(!is_wp_error($updated) && $updated['work_id'] === $work_id && $updated['revision'] === 2 &&
     read_work($request['site'], $post_id)['work']['state']['snapshot']['markdown'] === '', 'update_same_id_empty_source');
-verify(save_work($request) === $created && read_operation($request['site'], $post_id, $request['operation_id']) === $created, 'replay_original_result_after_later_revision');
+verify(save_work($request) === $created &&
+    read_operation($request['site'], $post_id, $request['operation_id'], expected_request_hash($request)) === $created,
+    'replay_original_result_after_later_revision');
 $checks['create_update_raw_lf_and_original_operation_replay'] = true;
+$lookup_state = static function () use ($wpdb, $post_id, $work_id, $accounts) {
+    return [
+        'posts' => $wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID IN (%d,%d) ORDER BY ID", $post_id, $work_id), ARRAY_A),
+        'meta' => $wpdb->get_results($wpdb->prepare("SELECT * FROM {$wpdb->postmeta} WHERE post_id IN (%d,%d) ORDER BY meta_id", $post_id, $work_id), ARRAY_A),
+        'operations' => $wpdb->get_results($wpdb->prepare('SELECT * FROM ' . table() . ' WHERE actor_id=%d ORDER BY operation_id', $accounts['author']), ARRAY_A),
+    ];
+};
+$lookup = static function ($arguments) use ($lookup_state) {
+    $before = $lookup_state();
+    $result = read_operation(...$arguments);
+    verify($lookup_state() === $before, 'recovery_lookup_preserves_result_rows_and_work');
+    return $result;
+};
+$request_hash = expected_request_hash($request);
+verify($lookup([$request['site'], $post_id, $request['operation_id'], $request_hash]) === $created,
+    'matching_request_digest_recovers_original_revision_after_later_work');
+rejection($lookup([$request['site'], $post_id, $request['operation_id'], hash('sha256', 'TESTONLY another request')]),
+    'operation_payload_conflict');
+foreach ([null, '', [], false, str_repeat('a', 63), str_repeat('a', 65), str_repeat('A', 64), $request_hash . "\n",
+    'np-public-v1:sha256:' . $request_hash] as $invalid_hash) {
+    rejection($lookup([$request['site'], $post_id, $request['operation_id'], $invalid_hash]), 'invalid_request');
+}
+rejection($lookup([$request['site'], $post_id, $request['operation_id']]), 'invalid_request');
+$checks['recovery_requires_canonical_expected_request_digest_and_retains_original_result'] = true;
+foreach ([
+    [null, $post_id, $request['operation_id'], $request_hash],
+    [[], $post_id, $request['operation_id'], $request_hash],
+    ['', $post_id, $request['operation_id'], $request_hash],
+    [$request['site'], (string) $post_id, $request['operation_id'], $request_hash],
+    [$request['site'], 0, $request['operation_id'], $request_hash],
+    [$request['site'], [], $request['operation_id'], $request_hash],
+] as $invalid_lookup) {
+    rejection($lookup($invalid_lookup), 'invalid_request');
+}
+foreach ([null, [], '', 1, str_repeat('a', 65), $request['operation_id'] . "\n", 'has space', '操作'] as $invalid_id) {
+    rejection($lookup([$request['site'], $post_id, $invalid_id, $request_hash]), 'invalid_request');
+}
+$checks['recovery_site_post_and_operation_identifiers_are_strictly_validated'] = true;
+$lookup_sql = $wpdb->prepare('SELECT * FROM ' . table() . ' WHERE actor_id=%d AND operation_id=%s',
+    $request['actor'], $request['operation_id']);
+foreach (['NULL', "'INVALID'"] as $invalid_stored_hash) {
+    $projected = 0;
+    $invalid_hash_filter = static function ($query) use ($lookup_sql, $invalid_stored_hash, &$projected) {
+        if ($query === $lookup_sql) {
+            $projected++;
+            return str_replace('SELECT * FROM ', 'SELECT actor_id,operation_id,site_binding,post_id,' .
+                $invalid_stored_hash . ' AS request_hash,state,result_json FROM ', $query);
+        }
+        return $query;
+    };
+    add_filter('query', $invalid_hash_filter);
+    try {
+        rejection($lookup([$request['site'], $post_id, $request['operation_id'], $request_hash]), 'operation_payload_conflict');
+        verify($projected === 1, 'invalid_stored_digest_projected_only_for_lookup');
+    } finally {
+        remove_filter('query', $invalid_hash_filter);
+    }
+}
+$pending_request = $updated_request;
+$pending_request['operation_id'] = $run . '-pending-lookup';
+verify($wpdb->insert(table(), [
+    'actor_id' => $request['actor'], 'operation_id' => $pending_request['operation_id'],
+    'site_binding' => $request['site'], 'post_id' => $post_id, 'request_hash' => expected_request_hash($pending_request),
+    'state' => 'pending', 'result_json' => null,
+]) === 1, 'new_testonly_unresolved_operation_fixture');
+rejection($lookup([$request['site'], $post_id, $pending_request['operation_id'], expected_request_hash($pending_request)]), 'pending');
+rejection($lookup([$request['site'], $post_id, str_repeat('a', 64), $request_hash]), 'pending');
+$checks['invalid_stored_digest_and_missing_or_pending_results_do_not_authorize_retry'] = true;
 foreach ([['post_status' => 'draft'], ['post_author' => $accounts['other']]] as $invalid_row) {
     verify($wpdb->update($wpdb->posts, $invalid_row, ['ID' => $work_id]) !== false, 'change_owned_work_fixture');
     rejection(read_work($request['site'], $post_id), 'invalid_work');
@@ -125,7 +206,7 @@ $checks['stale_revision_and_changed_payload_rejected'] = true;
 $wrong_object = $request;
 $wrong_object['post'] = $posts['concurrent'];
 rejection(save_work($wrong_object), 'operation_payload_conflict');
-rejection(read_operation($request['site'], $posts['concurrent'], $request['operation_id']), 'operation_binding_conflict');
+rejection(read_operation($request['site'], $posts['concurrent'], $request['operation_id'], expected_request_hash($request)), 'operation_binding_conflict');
 $checks['operation_cannot_change_object'] = true;
 foreach (['media' => [123], 'terms' => [1], 'markdown' => "\xff"] as $field => $value) {
     $invalid = $updated_request;
@@ -161,12 +242,13 @@ wp_set_current_user($accounts['other']);
 $foreign = $request;
 $foreign['actor'] = get_current_user_id();
 rejection(save_work($foreign), 'binding_forbidden');
-rejection(read_operation($request['site'], $post_id, $request['operation_id']), 'binding_forbidden');
+rejection(read_operation($request['site'], $post_id, $request['operation_id'], expected_request_hash($request)), 'binding_forbidden');
 wp_set_current_user($accounts['author']);
 $wrong_site = $request;
 $wrong_site['site'] = 'np-home-sha256:' . str_repeat('0', 64);
 $wrong_site['operation_id'] = $run . '-wrong-site';
 rejection(save_work($wrong_site), 'binding_forbidden');
+rejection(read_operation($wrong_site['site'], $post_id, $request['operation_id'], expected_request_hash($request)), 'binding_forbidden');
 $checks['actor_site_and_operation_lookup_binding'] = true;
 $fault = $limit;
 $fault['operation_id'] = $run . '-rollback';
@@ -254,7 +336,7 @@ $query_filter = static function ($query) use (&$after_commit) {
 add_filter('query', $query_filter);
 rejection(save_work($unknown), 'pending');
 remove_filter('query', $query_filter);
-$recovered = read_operation($request['site'], $post_id, $unknown['operation_id']);
+$recovered = read_operation($request['site'], $post_id, $unknown['operation_id'], expected_request_hash($unknown));
 verify(!is_wp_error($recovered) && $recovered['work_id'] === $work_id && $recovered['revision'] === 4 &&
     save_work($unknown) === $recovered, 'unknown_recovered_same_id_no_recreate');
 $checks['post_commit_read_failure_requires_lookup_without_recreation'] = true;
@@ -293,7 +375,7 @@ rejection($cleanup_result, 'pending');
 verify($cleanup_result->get_error_data()['cleanup_failed'] === true, 'cleanup_failure_recorded');
 remove_action('clean_post_cache', $cache_hook);
 remove_filter('query', $mark_commit);
-$cleanup_recovered = read_operation($request['site'], $post_id, $cleanup_fault['operation_id']);
+$cleanup_recovered = read_operation($request['site'], $post_id, $cleanup_fault['operation_id'], expected_request_hash($cleanup_fault));
 verify($wpdb === $original_database && !is_wp_error($cleanup_recovered) && $cleanup_recovered['revision'] === 5, 'cleanup_failure_preserves_lookup_and_original_connection');
 $checks['cache_hook_failure_preserves_pending_and_restores_original_database'] = true;
 verify($wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id), ARRAY_A) === $public_before &&
