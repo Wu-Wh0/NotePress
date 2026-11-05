@@ -17,6 +17,7 @@ require_once __DIR__ . '/storage.php';
 require_once __DIR__ . '/snapshot.php';
 require_once __DIR__ . '/guards.php';
 require_once __DIR__ . '/render.php';
+require_once __DIR__ . '/content.php';
 Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {

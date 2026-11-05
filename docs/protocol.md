@@ -275,6 +275,52 @@ ordinary author, and retains its new synthetic media fixture. HTTP
 authentication, installation, browser/Obsidian UI, publication, cold recovery
 and migration remain separate verification layers.
 
+## Internal complete-content preparation
+
+`NotePress\Content\prepare(site, post_id, value)` validates one selected current
+author's editable ordinary draft/published post without a password. It is an
+internal read-only PHP service, not an endpoint, stored work revision, preview
+qualification or publication. All external feature flags remain unchanged.
+
+The explicit input has exactly `markdown`, `title`, `excerpt` and `terms`.
+Missing fields are invalid rather than defaulted to destructive empty values.
+`terms` has exactly `category` and `post_tag`, each a list of unique positive
+integer term IDs; empty lists mean an explicit empty selection. At most 128
+terms are accepted in total. Current taxonomy and individual assignment
+permissions are required. Wrong-taxonomy, missing or ambiguous terms refuse.
+The collector binds term ID/taxonomy ID, name, slug, description, parent and
+the selected article's existing relationship order (zero for new relationships),
+sorted by taxonomy and term-taxonomy ID. It does not assign or create terms.
+
+Text reuses the storage validator's combined 256 KiB input budget and UTF-8,
+NUL and LF-only normalization. Markdown uses the existing authoritative renderer;
+media are derived from canonical Markdown references and validated by that
+renderer, not accepted from a client-provided HTML or media manifest.
+No media files are uploaded, downloaded or changed.
+
+Success returns `schema=np-prepared-content-v1`, current site/actor/post binding,
+`write_authorized=false`, a complete `content` manifest and `content_digest`.
+The manifest contains `domain=notepress-complete-content`, `schema=np-content-v2`,
+normalized Markdown/title/excerpt, resolved terms, rendered HTML,
+`render_version`, formula manifest and verified media manifest. Its canonical
+bytes use the existing Snapshot encoder and are limited to 2 MiB.
+`np-content-v2:sha256:` hashes those exact bytes.
+
+The renderer's existing `np-content-v1` digest remains a render-manifest digest.
+It omits title/excerpt/terms and cannot stand in for this complete content domain.
+Neither digest is a public fingerprint, operation digest or local checkpoint.
+Basic reader versions remain unavailable; no persisted legacy work or hash
+is silently relabeled as this new schema.
+
+Preparation does not read arbitrary stored Markdown as trusted source, establish
+a service publication association, advance a base or grant writer authority.
+Inputs can change after observation; a future writer must repeat authorization
+and complete resource/version checks within its verified write boundary.
+Rendering and preparation success do not close lifecycle in-flight races or CAS.
+Unsupported input and render/resource failures return no reusable success.
+`wordpress/tests/content.php` is the focused real-core integration entry;
+HTTP/HTTPS, source correspondence, lifecycle and paired UI remain separate gates.
+
 ## Internal text storage development slice
 
 `storage.php` provides internal PHP functions, not REST endpoints:
