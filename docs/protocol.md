@@ -147,6 +147,53 @@ this contract does not extend the current Snapshot schema or its accepted
 inputs. In particular, the current collector still refuses
 `_notepress_public_source`.
 
+The following representation is a planned writer prerequisite, not a persisted
+schema or newly supported reader:
+
+| Object | Required meaning |
+| --- | --- |
+| Immutable complete content | The exact canonical `np-content-v2` manifest and digest, retained with its site/article binding and durable identity. Updating a work pointer cannot replace this historical value. A digest by itself does not preserve the source. |
+| Current native state | A separate `np-native-state-v1` domain for the supported native post fields, current category/tag relationships and term state, and verified media state, bound to site/article. Its canonical bytes exclude NotePress owner/source/work/control records; owner and persistent epoch are checked separately. |
+| Private work | An explicitly versioned revision pointing to immutable complete content and the native public base accepted for that revision, with site/article/owner/epoch binding. Current work and its public base are separate values; saving work never advances the public source association. |
+| Public source association | A service publication result linking immutable complete content to the native state actually accepted by that publication, under the same site/article/actor/epoch and exact original operation/request binding. It is not inferred from the latest work pointer. |
+
+The native-state domain must retain all currently supported native post,
+taxonomy and media details collected by Snapshot, rather than reducing a base
+to body HTML or modification time. It is a new domain because the current
+`np-public-v1` envelope also represents NotePress owner/source state. Do not
+remove fields while retaining that old version name. The native-state digest
+must not contain its own public source association or any digest derived from
+that association. Recording the association must not change the bytes it
+asserts; a response can carry native state and source qualification separately.
+
+The publication association must record its schema, site/article/actor,
+persistent writer epoch, exact operation ID and versioned request digest,
+immutable content identity/digest, render version and accepted native-state
+digest. Supported versions and bindings must agree with the immutable content
+and the committed publication result. Work-save results, pending/unknown
+operations, missing or duplicate records, arbitrary meta and unsupported
+versions cannot qualify it. A caller-supplied record or valid-looking hash
+does not establish service provenance.
+
+The future writer must atomically preserve the complete content, appropriate
+work/public pointers, owner/epoch and exact operation result within its verified
+database boundary; media/index and lifecycle gates still apply. Qualification
+requires fresh current native/resource and owner/epoch checks as well as that
+historical proof. Historical publication success alone is not current
+qualification, a CAS guarantee or permission to reuse an old preview.
+Unknown commit outcomes retain their original operation identity for exact
+recovery; they do not authorize a new association or replacement operation.
+
+The current internal text-only work stores only its latest snapshot and has
+empty media/terms; its historical operation result retains a hash, not that
+complete snapshot. Neither is this immutable paired representation. Preserve
+legacy rows and their request/result bytes; unsupported or incomplete history
+requires explicit alignment, not relabeling, default empty fields or automatic
+backfill. First alignment may establish an explicitly confirmed private work
+base, but cannot manufacture a publication event or current public source.
+No new publication, association persistence, native-state collector, migration,
+source reader or discovery version is implemented by this contract.
+
 When the recorded public state no longer matches the current accepted snapshot,
 preserve the source and work as historical material, but do not label them the
 current public source or silently advance their bases. Unsupported or missing
