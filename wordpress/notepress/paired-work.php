@@ -122,7 +122,7 @@ function request_hash($request) {
     if (!keys_equal($request, ['action', 'actor', 'base', 'content', 'expected_content_digest', 'expected_epoch',
             'expected_revision', 'operation_id', 'post', 'schema', 'site']) ||
         $request['schema'] !== 'np-work-request-v1' ||
-        !in_array($request['action'], ['adopt-work', 'save-work'], true) ||
+        !in_array($request['action'], ['adopt-work', 'save-work', 'release-work'], true) ||
         !is_string($request['site']) || !preg_match('/^np-home-sha256:[a-f0-9]{64}$/D', $request['site']) ||
         !is_int($request['actor']) || $request['actor'] < 1 ||
         !is_int($request['post']) || $request['post'] < 1 ||
@@ -131,33 +131,44 @@ function request_hash($request) {
         !is_string($request['expected_content_digest']) ||
         !preg_match('/^np-content-v2:sha256:[a-f0-9]{64}$/D', $request['expected_content_digest']) ||
         !is_int($request['expected_epoch']) || $request['expected_epoch'] < 0 || $request['expected_epoch'] === PHP_INT_MAX ||
-        !is_int($request['expected_revision']) || $request['expected_revision'] < 0 || $request['expected_revision'] === PHP_INT_MAX ||
-        !keys_equal($request['content'], ['excerpt', 'markdown', 'terms', 'title']) ||
-        !keys_equal($request['content']['terms'], ['category', 'post_tag'])) {
+        !is_int($request['expected_revision']) || $request['expected_revision'] < 0 || $request['expected_revision'] === PHP_INT_MAX) {
         throw new Failure('invalid_request', 422);
     }
-    \NotePress\Storage\snapshot([
-        'markdown' => $request['content']['markdown'], 'title' => $request['content']['title'],
-        'excerpt' => $request['content']['excerpt'], 'terms' => [], 'media' => [],
-    ]);
-    $total = 0;
-    foreach ($request['content']['terms'] as $ids) {
-        if (!is_array($ids) || !array_is_list($ids)) {
+    $release = $request['action'] === 'release-work';
+    if ($release) {
+        if ($request['content'] !== null) {
             throw new Failure('invalid_request', 422);
         }
-        $total += count($ids);
-        foreach ($ids as $id) {
-            if (!is_int($id) || $id < 1) {
+    } else {
+        if (!keys_equal($request['content'], ['excerpt', 'markdown', 'terms', 'title']) ||
+            !keys_equal($request['content']['terms'], ['category', 'post_tag'])) {
+            throw new Failure('invalid_request', 422);
+        }
+        \NotePress\Storage\snapshot([
+            'markdown' => $request['content']['markdown'], 'title' => $request['content']['title'],
+            'excerpt' => $request['content']['excerpt'], 'terms' => [], 'media' => [],
+        ]);
+        $total = 0;
+        foreach ($request['content']['terms'] as $ids) {
+            if (!is_array($ids) || !array_is_list($ids)) {
                 throw new Failure('invalid_request', 422);
             }
+            $total += count($ids);
+            foreach ($ids as $id) {
+                if (!is_int($id) || $id < 1) {
+                    throw new Failure('invalid_request', 422);
+                }
+            }
+        }
+        if ($total > 128) {
+            throw new Failure('invalid_request', 422);
         }
     }
-    if ($total > 128) {
-        throw new Failure('invalid_request', 422);
-    }
     $value = $request;
-    $value['content'] = (object) $value['content'];
-    $value['content']->terms = (object) $value['content']->terms;
+    if (!$release) {
+        $value['content'] = (object) $value['content'];
+        $value['content']->terms = (object) $value['content']->terms;
+    }
     return hash('sha256', \NotePress\Snapshot\canonical((object) $value));
 }
 
@@ -221,20 +232,23 @@ function current_work($site, $post_id, $article) {
         return null;
     }
     $epoch = \NotePress\Snapshot\integer($article['writer_epoch']);
+    $released = $article['state'] === 'released';
     if ($article['site_binding'] !== $site || (int) $article['actor_id'] !== get_current_user_id() ||
-        $article['state'] !== 'active' || !$owner->managed || $owner->state !== 'active' ||
-        $owner->epoch !== $epoch || $epoch < 1) {
+        !in_array($article['state'], ['active', 'released'], true) || $epoch < 1 ||
+        ($released ? ($owner->managed || $epoch < 2) :
+            (!$owner->managed || $owner->state !== 'active' || $owner->epoch !== $epoch))) {
         throw new Failure('owner_authority_unavailable', 409);
     }
     $work = version($site, $post_id, get_current_user_id(), $article['work_operation']);
-    if ($work['writer_epoch'] !== $epoch || $work['revision'] !== \NotePress\Snapshot\integer($article['revision'])) {
+    $work_epoch = $released ? $epoch - 1 : $epoch;
+    if ($work['writer_epoch'] !== $work_epoch || $work['revision'] !== \NotePress\Snapshot\integer($article['revision'])) {
         throw new Failure('version_unavailable', 409);
     }
-    $index = references($site, $post_id, $epoch, $work);
+    $index = references($site, $post_id, $work_epoch, $work);
     $table = tables()['references'];
     $actual = \NotePress\Snapshot\rows($wpdb->prepare(
         "SELECT attachment_id,public_reference,work_reference FROM $table
-        WHERE post_id=%d AND writer_epoch=%d ORDER BY attachment_id", $post_id, $epoch
+        WHERE post_id=%d AND writer_epoch=%d ORDER BY attachment_id", $post_id, $work_epoch
     ));
     foreach ($actual as &$entry) {
         $entry['attachment_id'] = \NotePress\Snapshot\integer($entry['attachment_id']);
@@ -270,6 +284,9 @@ function read_work($site, $post_id) {
         }
         return [
             'schema' => 'np-work-state-v1', 'site' => $site, 'actor' => get_current_user_id(), 'post' => $post_id,
+            'authority' => ['state' => $article ? $article['state'] : 'unmanaged',
+                'writer_epoch' => $article ? \NotePress\Snapshot\integer($article['writer_epoch']) : 0,
+                'revision' => $article ? \NotePress\Snapshot\integer($article['revision']) : 0],
             'work' => $work, 'current' => $native,
             'comparison' => !$work ? 'baseline-required' : ($work['base'] === $native['fingerprint'] ? 'matches' : 'changed'),
             'public_source' => null, 'write_authorized' => false,
@@ -294,6 +311,32 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
         throw new Failure('pending', 503);
     }
     $result = json_decode($entry['result_json'], true, 32, JSON_THROW_ON_ERROR);
+    if (($result['schema'] ?? null) === 'np-owner-result-v1') {
+        if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'operation_id', 'post',
+                'request_hash', 'revision', 'schema', 'site', 'state', 'work_epoch', 'work_operation', 'writer_epoch']) ||
+            $result['action'] !== 'release-work' || $result['state'] !== 'released' ||
+            $result['operation_id'] !== $operation_id || $result['request_hash'] !== $request_hash ||
+            !is_string($result['work_operation'])) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+        $work = version($site, $post_id, get_current_user_id(), $result['work_operation']);
+        foreach (['site', 'actor', 'post', 'content_digest', 'revision'] as $key) {
+            if ($result[$key] !== $work[$key]) {
+                throw new Failure('operation_result_unavailable', 409);
+            }
+        }
+        if ($work['writer_epoch'] === PHP_INT_MAX || $result['work_epoch'] !== $work['writer_epoch'] ||
+            $result['writer_epoch'] !== $work['writer_epoch'] + 1 ||
+            request_hash([
+                'schema' => 'np-work-request-v1', 'action' => 'release-work', 'site' => $site,
+                'actor' => $work['actor'], 'post' => $post_id, 'operation_id' => $operation_id,
+                'expected_epoch' => $work['writer_epoch'], 'expected_revision' => $work['revision'],
+                'expected_content_digest' => $work['content_digest'], 'base' => $result['base'], 'content' => null,
+            ]) !== $request_hash) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+        return $result;
+    }
     if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'operation_id', 'post',
             'request_hash', 'revision', 'schema', 'site', 'writer_epoch']) ||
         $result['schema'] !== 'np-work-result-v1' ||
@@ -410,77 +453,104 @@ function save_work($request) {
             sql($wpdb->prepare("SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id=%d ORDER BY meta_id FOR UPDATE", $post_id));
             $article = row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d FOR UPDATE", $post_id));
             $existing = current_work($request['site'], $post_id, $article);
-            if (($existing ? 'save-work' : 'adopt-work') !== $request['action']) {
+            $active = $article && $article['state'] === 'active';
+            $release = $request['action'] === 'release-work';
+            if (($active && $request['action'] === 'adopt-work') || (!$active && $request['action'] !== 'adopt-work')) {
                 throw new Failure('adoption_required', 409);
             }
-            if (($existing ? $existing['writer_epoch'] : 0) !== $request['expected_epoch']) {
+            if (($article ? \NotePress\Snapshot\integer($article['writer_epoch']) : 0) !== $request['expected_epoch']) {
                 throw new Failure('epoch_conflict', 409);
             }
             if (($existing ? $existing['revision'] : 0) !== $request['expected_revision']) {
                 throw new Failure('revision_conflict', 409);
             }
-            if (!$existing && \NotePress\Storage\work($post_id, $request['actor'])) {
+            if (!$active && \NotePress\Storage\work($post_id, $request['actor'])) {
                 throw new Failure('legacy_work_requires_reconciliation', 409);
             }
             $native = checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id));
-            $prepared = checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
+            $prepared = $release ? ['content' => $existing['content'], 'content_digest' => $existing['content_digest']] :
+                checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
             lock_resources($post_id, $native['snapshot'], $prepared['content']);
             $fresh_native = checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id));
-            $fresh_content = checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
+            $fresh_content = $release ? ['content' => $existing['content'], 'content_digest' => $existing['content_digest']] :
+                checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
             if (encode($native) !== encode($fresh_native) || encode($prepared) !== encode($fresh_content)) {
                 throw new Failure('content_unstable', 409);
             }
             if ($prepared['content_digest'] !== $request['expected_content_digest']) {
                 throw new Failure('content_conflict', 409);
             }
-            if ($native['fingerprint'] !== $request['base'] || ($existing && $existing['base'] !== $request['base'])) {
+            if ($native['fingerprint'] !== $request['base'] || (!$release && $active && $existing['base'] !== $request['base'])) {
                 throw new Failure('base_conflict', 409);
             }
-            $epoch = $existing ? $existing['writer_epoch'] : 1;
-            $revision = $request['expected_revision'] + 1;
-            sql($wpdb->prepare(
-                "INSERT INTO {$tables['versions']} (actor_id,operation_id,site_binding,post_id,writer_epoch,
-                revision,native_base,content_digest,native_json,content_json) VALUES (%d,%s,%s,%d,%d,%d,%s,%s,%s,%s)",
-                $request['actor'], $request['operation_id'], $request['site'], $post_id, $epoch, $revision,
-                $request['base'], $prepared['content_digest'], encode($native['snapshot']), encode($prepared['content'])
-            ));
-            $work = version($request['site'], $post_id, $request['actor'], $request['operation_id']);
-            $index = references($request['site'], $post_id, $epoch, $work);
-            sql($wpdb->prepare("DELETE FROM {$tables['references']} WHERE post_id=%d AND writer_epoch=%d", $post_id, $epoch));
-            foreach ($index['entries'] as $reference) {
-                sql($wpdb->prepare(
-                    "INSERT INTO {$tables['references']} (post_id,writer_epoch,attachment_id,public_reference,work_reference)
-                    VALUES (%d,%d,%d,%d,%d)", $post_id, $epoch, $reference['attachment_id'],
-                    (int) $reference['public_reference'], (int) $reference['work_reference']
-                ));
-            }
-            if (!$existing) {
-                sql($wpdb->prepare("INSERT INTO {$wpdb->postmeta} (post_id,meta_key,meta_value) VALUES (%d,'_notepress_owner',%s)",
-                    $post_id, encode(['schema' => 'np-owner-v1', 'writer' => 'notepress', 'epoch' => $epoch, 'state' => 'active'])));
-                sql($wpdb->prepare(
-                    "INSERT INTO {$tables['articles']} (post_id,site_binding,actor_id,writer_epoch,state,revision,
-                    work_operation,reference_hash,reference_count) VALUES (%d,%s,%d,%d,'active',%d,%s,%s,%d)",
-                    $post_id, $request['site'], $request['actor'], $epoch, $revision,
-                    $request['operation_id'], $index['hash'], count($index['entries'])
-                ));
+            $epoch = $active && !$release ? $request['expected_epoch'] : $request['expected_epoch'] + 1;
+            if ($release) {
+                if (sql($wpdb->prepare("DELETE FROM {$wpdb->postmeta} WHERE post_id=%d AND meta_key='_notepress_owner'", $post_id)) !== 1) {
+                    throw new Failure('owner_authority_unavailable', 409);
+                }
+                sql($wpdb->prepare("UPDATE {$tables['articles']} SET state='released',writer_epoch=%d WHERE post_id=%d", $epoch, $post_id));
+                $retained = current_work($request['site'], $post_id,
+                    row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d", $post_id)));
+                if (encode($retained) !== encode($existing)) {
+                    throw new Failure('write_readback_failed', 500);
+                }
+                $result = [
+                    'schema' => 'np-owner-result-v1', 'action' => 'release-work', 'site' => $request['site'],
+                    'actor' => $request['actor'], 'post' => $post_id, 'operation_id' => $request['operation_id'],
+                    'request_hash' => $request_hash, 'writer_epoch' => $epoch, 'state' => 'released',
+                    'work_epoch' => $existing['writer_epoch'], 'work_operation' => $existing['operation_id'],
+                    'revision' => $existing['revision'], 'base' => $request['base'], 'content_digest' => $existing['content_digest'],
+                ];
             } else {
+                $revision = $active ? $request['expected_revision'] + 1 : 1;
                 sql($wpdb->prepare(
-                    "UPDATE {$tables['articles']} SET revision=%d,work_operation=%s,reference_hash=%s,reference_count=%d WHERE post_id=%d",
-                    $revision, $request['operation_id'], $index['hash'], count($index['entries']), $post_id
+                    "INSERT INTO {$tables['versions']} (actor_id,operation_id,site_binding,post_id,writer_epoch,
+                    revision,native_base,content_digest,native_json,content_json) VALUES (%d,%s,%s,%d,%d,%d,%s,%s,%s,%s)",
+                    $request['actor'], $request['operation_id'], $request['site'], $post_id, $epoch, $revision,
+                    $request['base'], $prepared['content_digest'], encode($native['snapshot']), encode($prepared['content'])
                 ));
+                $work = version($request['site'], $post_id, $request['actor'], $request['operation_id']);
+                $index = references($request['site'], $post_id, $epoch, $work);
+                sql($wpdb->prepare("DELETE FROM {$tables['references']} WHERE post_id=%d AND writer_epoch=%d", $post_id, $epoch));
+                foreach ($index['entries'] as $reference) {
+                    sql($wpdb->prepare(
+                        "INSERT INTO {$tables['references']} (post_id,writer_epoch,attachment_id,public_reference,work_reference)
+                        VALUES (%d,%d,%d,%d,%d)", $post_id, $epoch, $reference['attachment_id'],
+                        (int) $reference['public_reference'], (int) $reference['work_reference']
+                    ));
+                }
+                if (!$active) {
+                    sql($wpdb->prepare("INSERT INTO {$wpdb->postmeta} (post_id,meta_key,meta_value) VALUES (%d,'_notepress_owner',%s)",
+                        $post_id, encode(['schema' => 'np-owner-v1', 'writer' => 'notepress', 'epoch' => $epoch, 'state' => 'active'])));
+                }
+                if (!$article) {
+                    sql($wpdb->prepare(
+                        "INSERT INTO {$tables['articles']} (post_id,site_binding,actor_id,writer_epoch,state,revision,
+                        work_operation,reference_hash,reference_count) VALUES (%d,%s,%d,%d,'active',%d,%s,%s,%d)",
+                        $post_id, $request['site'], $request['actor'], $epoch, $revision,
+                        $request['operation_id'], $index['hash'], count($index['entries'])
+                    ));
+                } else {
+                    sql($wpdb->prepare(
+                        "UPDATE {$tables['articles']} SET state='active',writer_epoch=%d,revision=%d,work_operation=%s,reference_hash=%s,reference_count=%d WHERE post_id=%d",
+                        $epoch, $revision, $request['operation_id'], $index['hash'], count($index['entries']), $post_id
+                    ));
+                }
+                $readback = current_work($request['site'], $post_id,
+                    row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d", $post_id)));
+                if (encode($readback) !== encode($work)) {
+                    throw new Failure('write_readback_failed', 500);
+                }
+                $result = [
+                    'schema' => 'np-work-result-v1', 'action' => $request['action'], 'site' => $request['site'],
+                    'actor' => $request['actor'], 'post' => $post_id, 'operation_id' => $request['operation_id'],
+                    'request_hash' => $request_hash, 'writer_epoch' => $epoch, 'revision' => $revision,
+                    'base' => $request['base'], 'content_digest' => $prepared['content_digest'],
+                ];
             }
-            $readback = current_work($request['site'], $post_id,
-                row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d", $post_id)));
-            if (encode($readback) !== encode($work) ||
-                encode(checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id))) !== encode($native)) {
+            if (encode(checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id))) !== encode($native)) {
                 throw new Failure('write_readback_failed', 500);
             }
-            $result = [
-                'schema' => 'np-work-result-v1', 'action' => $request['action'], 'site' => $request['site'],
-                'actor' => $request['actor'], 'post' => $post_id, 'operation_id' => $request['operation_id'],
-                'request_hash' => $request_hash, 'writer_epoch' => $epoch, 'revision' => $revision,
-                'base' => $request['base'], 'content_digest' => $prepared['content_digest'],
-            ];
             sql($wpdb->prepare("UPDATE $operations SET state='complete',result_json=%s WHERE actor_id=%d AND operation_id=%s",
                 encode($result), $request['actor'], $request['operation_id']));
             $recorded = row($wpdb->prepare("SELECT * FROM $operations WHERE actor_id=%d AND operation_id=%s",

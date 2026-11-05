@@ -304,12 +304,13 @@ preview qualification or publication.
 ## Exact complete-work operation recovery
 
 `GET /notepress/v1/posts/{id}/operations/{operation_id}?request_hash={hash}`
-returns the exact stored `np-work-result-v1`, after the internal PairedWork
+returns the exact stored `np-work-result-v1` or `np-owner-result-v1`, after the internal PairedWork
 reader validates its original request hash, site/actor/post/operation binding,
 complete result schema and immutable version. It does not return the content
 manifest, source, preview receipt or current work state. Discovery advertises
 `features.operation_read=true` and
-`versions.operation_result=np-work-result-v1`; other external work/write gates
+`versions.operation_result=np-work-result-v1` and the separately declared
+`versions.owner_operation_result=np-owner-result-v1`; other external work/write gates
 remain false.
 
 The query must contain the original 64 lowercase hexadecimal SHA256
@@ -479,21 +480,26 @@ HTTP/HTTPS, source correspondence, lifecycle and paired UI remain separate gates
 
 The installed candidate contains an internal `PairedWork` service. No REST route,
 admin writer or advertised write capability calls it. `adopt-work` is an explicit
-initial intent; `save-work` requires existing complete work and its current epoch
-and revision. Neither changes native public fields or creates public Markdown
+initial or explicit re-adoption intent; `save-work` requires active complete work
+and its current epoch and revision. `release-work` explicitly releases active
+ownership as described below. None changes native public fields or creates public Markdown
 provenance. Installation creates empty private tables, without adopting posts.
 
 The `np-work-request-v1` object has exactly `schema`, `action`, `site`, `actor`,
 `post`, `operation_id`, `expected_epoch`, `expected_revision`,
 `expected_content_digest`, `base` and `content`.
 `base` uses `np-native-state-v1`; `content` has the complete preparation input
-`markdown/title/excerpt/terms`. Integers are PHP integers in this internal call.
+`markdown/title/excerpt/terms`, except that `release-work` requires `content=null`.
+Integers are PHP integers in this internal call.
 `expected_content_digest` pins the previously prepared `np-content-v2` manifest,
-including work-only media/term state, and must match the fresh locked preparation.
+including work-only media/term state, and must match the fresh locked preparation
+for adoption/saving, or the retained immutable work digest for release.
 The original request digest is SHA-256 of the existing canonical serialization
 of this object, including nested content and taxonomy objects and its existing
 LF normalization. It binds the original request under those canonical rules;
-it cannot be reconstructed from a later rendered version. It is distinct from
+ordinary content requests cannot be reconstructed from a later rendered version.
+The release request is reconstructible from its exact result and linked version.
+The request digest is distinct from
 the complete `np-content-v2` digest. Unknown fields and malformed bindings refuse.
 
 The existing unique operations table is shared, preserving old request/result
@@ -509,7 +515,7 @@ Private tables use the actual WordPress prefix:
 | --- | --- |
 | `notepress_articles` | One current owner/epoch/work pointer and reference completeness hash/count per native post |
 | `notepress_versions` | Immutable complete content and accepted native snapshot, uniquely bound to actor/operation and post/epoch/revision |
-| `notepress_references` | Exact public/effective-work attachment union for the current managed epoch |
+| `notepress_references` | Exact public/effective-work union per epoch; the current active epoch is authoritative, and released epoch rows remain historical |
 
 All nine participating core/private tables must be InnoDB, with the required
 unique operation/version/owner/reference keys. The service uses the existing
@@ -528,7 +534,7 @@ Version, owner marker, current pointer, reference union and exact result commit
 together. Updates append versions; old versions/results are not rewritten.
 The initial owner epoch is one; the durable authority remains independently
 required, so removing its marker cannot turn it into a fresh epoch-zero object.
-Release/re-adoption and monotonic epoch handoff are not implemented here.
+Explicit release/re-adoption uses the durable monotonic authority below.
 Old text-only work or unsupported owner records require explicit reconciliation.
 The old text-only writer refuses new writes when either the managed marker or
 the durable article authority exists, including a missing/inconsistent marker.
@@ -536,7 +542,9 @@ Its original completed-operation replay remains available before that refusal.
 
 `read_work` compares current complete native state with the retained work base,
 returns historical complete work and `baseline-required`, `matches` or `changed`,
-and always has `public_source=null` and `write_authorized=false`. Divergence
+with explicit `authority.state`, `authority.writer_epoch` and retained revision.
+Released work is retained history, not an active write qualification.
+The reader always has `public_source=null` and `write_authorized=false`. Divergence
 does not update a base or erase history; a new ordinary save cannot silently
 rebase that work. Missing/inconsistent owner, version or index data refuses.
 This per-article completeness record does not authorize a global negative
@@ -546,7 +554,49 @@ After a commit attempt, failed confirmation is unknown and requires original
 operation lookup; it is never reported as rollback or a reason to create a
 replacement. Runtime validation must distinguish this internal persistence
 slice from publication/source association, media mutation guards, external
-HTTP/HTTPS, preview, enable/disable/release and paired UI acceptance.
+HTTP/HTTPS writers, preview, enable/disable and paired UI acceptance.
+
+### Internal release and monotonic re-adoption
+
+Release uses `np-work-request-v1` with `action=release-work`, `content=null`,
+the active authority's expected epoch/revision, the retained complete-content
+digest and a fresh `np-native-state-v1` base. It never replaces Markdown or
+rebases retained work. A current native divergence may be explicitly observed
+for release without rewriting the old work's native base. Invalid/incomplete
+authority or index data still refuses; release is not corruption repair.
+
+In the same controlled transaction, release removes the validated owner marker,
+increments durable authority epoch, sets `state=released`, retains the complete
+work pointer/revision, immutable versions and old epoch references, and commits
+the exact `np-owner-result-v1`. No content, article or media is deleted.
+The retained work epoch is exactly one less than the released high-water epoch.
+Historical index rows do not establish current native reference completeness.
+
+An explicit `adopt-work` on released authority must provide that persistent
+high-water epoch and retained revision, a fresh native base and newly prepared
+complete content. It increments epoch again and starts revision one in that
+epoch. Active saves retain epoch and increment revision. For example, active
+epoch one becomes released epoch two, then explicitly re-adopted epoch three.
+Missing markers never reset the durable authority to epoch zero. Exhausted or
+unrepresentable counters refuse rather than wrap. A stale unused adoption
+intent cannot reacquire ownership, even if native/content bytes later match.
+
+`np-owner-result-v1` has exactly `schema`, `action`, `site`, `actor`, `post`,
+`operation_id`, `request_hash`, `writer_epoch`, `state`, `work_epoch`,
+`work_operation`, `revision`, `base` and `content_digest`. Here `base` is the
+native fingerprint explicitly observed for release; the linked immutable
+version retains its original work base. Recovery checks that version, epoch
+transition and the reconstructed original release request hash. Historical
+release or work replay never moves the current pointer or changes ownership.
+Current object permission and original-request binding remain required.
+
+The legacy text-only writer still refuses any durable paired authority,
+including released authority without a marker. Native editing is permitted
+after explicit release, subject to ordinary core permissions. Normal plugin
+activation/deactivation does not invoke release or re-adoption, require per-post
+release, delete data, or renew an old intent. No external owner/write route is
+enabled by this internal slice; media maintenance, publication/source binding
+and actual enable/disable lifecycle acceptance remain separate.
 
 ## Internal text storage development slice
 
