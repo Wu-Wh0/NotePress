@@ -438,6 +438,79 @@ Unsupported input and render/resource failures return no reusable success.
 `wordpress/tests/content.php` is the focused real-core integration entry;
 HTTP/HTTPS, source correspondence, lifecycle and paired UI remain separate gates.
 
+## Internal complete-work persistence candidate
+
+The installed candidate contains an internal `PairedWork` service. No REST route,
+admin writer or advertised write capability calls it. `adopt-work` is an explicit
+initial intent; `save-work` requires existing complete work and its current epoch
+and revision. Neither changes native public fields or creates public Markdown
+provenance. Installation creates empty private tables, without adopting posts.
+
+The `np-work-request-v1` object has exactly `schema`, `action`, `site`, `actor`,
+`post`, `operation_id`, `expected_epoch`, `expected_revision`,
+`expected_content_digest`, `base` and `content`.
+`base` uses `np-native-state-v1`; `content` has the complete preparation input
+`markdown/title/excerpt/terms`. Integers are PHP integers in this internal call.
+`expected_content_digest` pins the previously prepared `np-content-v2` manifest,
+including work-only media/term state, and must match the fresh locked preparation.
+The original request digest is SHA-256 of the existing canonical serialization
+of this object, including nested content and taxonomy objects and its existing
+LF normalization. It binds the original request under those canonical rules;
+it cannot be reconstructed from a later rendered version. It is distinct from
+the complete `np-content-v2` digest. Unknown fields and malformed bindings refuse.
+
+The existing unique operations table is shared, preserving old request/result
+bytes. New `np-work-result-v1` records bind the original request digest, action,
+site/actor/post/operation, epoch/revision, native base and complete-content digest.
+Recovery requires that exact original digest and current object permission.
+It verifies the retained immutable version; it never treats a historical result
+as evidence that the current work pointer or native state still matches.
+
+Private tables use the actual WordPress prefix:
+
+| Table | Authority |
+| --- | --- |
+| `notepress_articles` | One current owner/epoch/work pointer and reference completeness hash/count per native post |
+| `notepress_versions` | Immutable complete content and accepted native snapshot, uniquely bound to actor/operation and post/epoch/revision |
+| `notepress_references` | Exact public/effective-work attachment union for the current managed epoch |
+
+All nine participating core/private tables must be InnoDB, with the required
+unique operation/version/owner/reference keys. The service uses the existing
+dedicated connection with reconnect/retry disabled and request-local READ
+COMMITTED isolation, so lock-following collectors do not reuse an older
+repeatable-read snapshot. Order is operation, parent/owner metadata and article
+authority, then ordered attachment/term/taxonomy resources and relationships.
+Fresh complete content and native state are rechecked after resource locks.
+Controlled writers serialize on the parent; skipped native requests and file
+changes retain the accepted A limitations.
+Complete/native JSON payloads are validated UTF-8 bytes in binary large-object
+columns. This preserves their exact representation and avoids core wpdb treating
+mixed ASCII identifier/Unicode payload columns as an ASCII-only query.
+
+Version, owner marker, current pointer, reference union and exact result commit
+together. Updates append versions; old versions/results are not rewritten.
+The initial owner epoch is one; the durable authority remains independently
+required, so removing its marker cannot turn it into a fresh epoch-zero object.
+Release/re-adoption and monotonic epoch handoff are not implemented here.
+Old text-only work or unsupported owner records require explicit reconciliation.
+The old text-only writer refuses new writes when either the managed marker or
+the durable article authority exists, including a missing/inconsistent marker.
+Its original completed-operation replay remains available before that refusal.
+
+`read_work` compares current complete native state with the retained work base,
+returns historical complete work and `baseline-required`, `matches` or `changed`,
+and always has `public_source=null` and `write_authorized=false`. Divergence
+does not update a base or erase history; a new ordinary save cannot silently
+rebase that work. Missing/inconsistent owner, version or index data refuses.
+This per-article completeness record does not authorize a global negative
+reference decision or destructive media maintenance.
+
+After a commit attempt, failed confirmation is unknown and requires original
+operation lookup; it is never reported as rollback or a reason to create a
+replacement. Runtime validation must distinguish this internal persistence
+slice from publication/source association, media mutation guards, external
+HTTP/HTTPS, preview, enable/disable/release and paired UI acceptance.
+
 ## Internal text storage development slice
 
 `storage.php` provides internal PHP functions, not REST endpoints:

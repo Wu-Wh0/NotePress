@@ -321,6 +321,10 @@ function save_work($request) {
             sql('ROLLBACK');
             $transaction = false;
         } else {
+            if (\NotePress\Snapshot\owner($post_id)->managed ||
+                row($wpdb->prepare('SELECT post_id FROM ' . \NotePress\PairedWork\tables()['articles'] . ' WHERE post_id=%d', $post_id))) {
+                throw new Failure('paired_writer_required', 409);
+            }
             $base = baseline($request['site'], $post);
             $existing = work($post_id, $request['actor']);
             if ($base !== $request['base'] || ($existing && $existing['state']['base'] !== $base)) {
