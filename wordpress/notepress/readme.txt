@@ -28,15 +28,19 @@ licenses. It validates a bounded Markdown/formula subset and canonical media
 references, emits strict MathML and refuses substantive native KSES loss.
 PHP intl/dom/mbstring are required; discovery reports missing extensions.
 It provides no external render/write route, preview eligibility or publication.
-Only GET capabilities, paginated post metadata and single-post reading are provided.
-Trusted Markdown, work drafts, fingerprints, preview eligibility, imports, media
+GET capabilities, paginated metadata, single-post reading and a selected-post
+change check are provided. The change check compares an optional complete
+np-public-v1 baseline against a fresh accepted snapshot. Its result is only an
+observation and always reports write_authorized=false; it cannot rebase work,
+grant publishing rights or prevent later concurrent changes.
+Trusted Markdown, work drafts, basic-reader fingerprints, preview eligibility, imports, media
 writes and publishing are unavailable through the API. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no
 REST/UI/export access. Internal baselines are not complete fingerprints.
-An additional internal collector can fingerprint accepted native article state,
-terms and actual local image references. This is not exposed by the REST API,
-does not create trusted Markdown, and does not enable adoption or publishing.
+The accepted snapshot collector fingerprints native article state, terms and
+actual local image references; the change-check route exposes that observation.
+It does not create trusted Markdown or enable adoption or publishing.
 Unsupported source/owner records or remote/unknown image resources are rejected.
 Article-level guards reject native post updates, trash/untrash/delete and protected
 metadata writes for active/frozen or invalid NotePress owner records. Owner/source
@@ -54,6 +58,9 @@ shortcodes or applying display filters; clients must not treat it as trusted HTM
 The home-URL hash is URL-bound, not a secret or globally unique installation identity:
 URL changes change the binding; clones at the same URL share it.
 Disabling or uninstalling the plugin leaves all existing content and data intact.
+No persistent MU component continues enforcing protection after deactivation.
+Native changes while disabled must be reconciled on return; stored old Markdown
+does not automatically become trusted source for changed public HTML.
 
 == License ==
 GPL-3.0-or-later. See LICENSE included in this package.
