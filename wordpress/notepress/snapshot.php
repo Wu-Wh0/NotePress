@@ -520,6 +520,11 @@ function collect($site, $id) {
     global $wpdb;
     $post = \NotePress\Storage\row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $id));
     \NotePress\Storage\authorize($site, $post);
+    return observe($site, $post);
+}
+
+function observe($site, $post) {
+    $id = integer($post['ID']);
     if (strlen($post['post_content']) > 1024 * 1024) {
         fail('snapshot_html_limit');
     }
@@ -577,21 +582,25 @@ function read($site, $post_id) {
     }
 }
 
-function read_native_state($site, $post_id) {
-    $public = read($site, $post_id);
-    if (is_wp_error($public)) {
-        return $public;
-    }
-    $observed = $public['snapshot'];
-    $state = (object) [
+function native_state($observed) {
+    return (object) [
         'domain' => 'notepress-native-state', 'schema' => 'np-native-state-v1',
         'content_rules' => $observed->content_rules, 'site' => $observed->site,
         'post_id' => $observed->post_id, 'native' => $observed->native,
         'terms' => $observed->terms, 'media' => $observed->media,
     ];
+}
+
+function read_native_state($site, $post_id) {
+    $public = read($site, $post_id);
+    if (is_wp_error($public)) {
+        return $public;
+    }
+    $state = native_state($public['snapshot']);
+    $bytes = canonical($state);
     return [
         'schema' => 'np-native-state-v1', 'snapshot' => $state,
-        'fingerprint' => 'np-native-state-v1:sha256:' . hash('sha256', canonical($state)),
+        'fingerprint' => 'np-native-state-v1:sha256:' . hash('sha256', $bytes),
         'write_authorized' => false,
     ];
 }

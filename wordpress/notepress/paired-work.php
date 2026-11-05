@@ -223,6 +223,13 @@ function references($site, $post_id, $epoch, $work) {
 }
 
 function current_work($site, $post_id, $article) {
+    if ($article && (int) $article['actor_id'] !== get_current_user_id()) {
+        throw new Failure('owner_authority_unavailable', 409);
+    }
+    return authority_work($site, $post_id, $article);
+}
+
+function authority_work($site, $post_id, $article) {
     global $wpdb;
     $owner = \NotePress\Snapshot\owner($post_id);
     if (!$article) {
@@ -233,13 +240,14 @@ function current_work($site, $post_id, $article) {
     }
     $epoch = \NotePress\Snapshot\integer($article['writer_epoch']);
     $released = $article['state'] === 'released';
-    if ($article['site_binding'] !== $site || (int) $article['actor_id'] !== get_current_user_id() ||
+    $actor = \NotePress\Snapshot\integer($article['actor_id']);
+    if ($article['site_binding'] !== $site || $actor < 1 ||
         !in_array($article['state'], ['active', 'released'], true) || $epoch < 1 ||
         ($released ? ($owner->managed || $epoch < 2) :
             (!$owner->managed || $owner->state !== 'active' || $owner->epoch !== $epoch))) {
         throw new Failure('owner_authority_unavailable', 409);
     }
-    $work = version($site, $post_id, get_current_user_id(), $article['work_operation']);
+    $work = version($site, $post_id, $actor, $article['work_operation']);
     $work_epoch = $released ? $epoch - 1 : $epoch;
     if ($work['writer_epoch'] !== $work_epoch || $work['revision'] !== \NotePress\Snapshot\integer($article['revision'])) {
         throw new Failure('version_unavailable', 409);
@@ -265,6 +273,95 @@ function current_work($site, $post_id, $article) {
         throw new Failure('reference_index_unavailable', 409);
     }
     return $work;
+}
+
+function media_reference($site, $post_id, $article, $attachment_id) {
+    global $wpdb;
+    if (!$article || $article['state'] !== 'active') {
+        throw new Failure('reference_index_unavailable', 409);
+    }
+    $work = authority_work($site, $post_id, $article);
+    $post = row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id));
+    if (!$post || $post['post_type'] !== 'post' || !in_array($post['post_status'], ['draft', 'publish'], true) ||
+        $post['post_password'] !== '' || (int) $post['post_author'] !== (int) $article['actor_id']) {
+        throw new Failure('reference_index_unavailable', 409);
+    }
+    $first = \NotePress\Snapshot\observe($site, $post);
+    $next_post = row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id));
+    if ($next_post !== $post) {
+        throw new Failure('reference_index_unavailable', 409);
+    }
+    $second = \NotePress\Snapshot\observe($site, $next_post);
+    if (\NotePress\Snapshot\canonical($first) !== \NotePress\Snapshot\canonical($second) ||
+        \NotePress\Snapshot\canonical(\NotePress\Snapshot\native_state($second)) !==
+            \NotePress\Snapshot\canonical($work['native'])) {
+        throw new Failure('reference_index_stale', 409);
+    }
+    $media = [];
+    foreach ($work['content']->media as $item) {
+        $media[\NotePress\Snapshot\integer($item->id)] = [];
+    }
+    $uploads = wp_get_upload_dir();
+    if (!empty($uploads['error']) || \NotePress\Snapshot\canonical(\NotePress\Snapshot\media($media, 0, $uploads)) !==
+        \NotePress\Snapshot\canonical($work['content']->media)) {
+        throw new Failure('reference_index_stale', 409);
+    }
+    $index = references($site, $post_id, (int) $article['writer_epoch'], $work);
+    return in_array($attachment_id, array_column($index['entries'], 'attachment_id'), true);
+}
+
+function media_owners() {
+    global $wpdb;
+    $table = tables()['articles'];
+    $owners = \NotePress\Snapshot\rows(
+        "SELECT post_id FROM $table WHERE state<>'released'
+        UNION SELECT post_id FROM {$wpdb->postmeta}
+        WHERE meta_key='_notepress_owner' ORDER BY post_id LIMIT 129"
+    );
+    if (count($owners) > 128) {
+        throw new Failure('reference_index_budget', 503);
+    }
+    return array_map(static fn($owner) => \NotePress\Snapshot\integer($owner['post_id']), $owners);
+}
+
+function media_protected($attachment_id) {
+    global $wpdb;
+    static $active = false;
+    if ($active) {
+        throw new Failure('reference_check_reentrant', 409);
+    }
+    $active = true;
+    try {
+        require_schema();
+        $started = hrtime(true);
+        $site = \NotePress\site_binding()['id'];
+        $owners = media_owners();
+        $table = tables()['articles'];
+        $observed = [];
+        $referenced = false;
+        foreach ($owners as $post_id) {
+            if (hrtime(true) - $started > 3000000000) {
+                throw new Failure('reference_index_budget', 503);
+            }
+            $article = row($wpdb->prepare("SELECT * FROM $table WHERE post_id=%d", $post_id));
+            $referenced = media_reference($site, $post_id, $article, $attachment_id) || $referenced;
+            $observed[$post_id] = $article;
+        }
+        if (media_owners() !== $owners) {
+            throw new Failure('reference_index_unstable', 409);
+        }
+        foreach ($observed as $post_id => $article) {
+            if (row($wpdb->prepare("SELECT * FROM $table WHERE post_id=%d", $post_id)) !== $article) {
+                throw new Failure('reference_index_unstable', 409);
+            }
+        }
+        if (hrtime(true) - $started > 3000000000) {
+            throw new Failure('reference_index_budget', 503);
+        }
+        return $referenced;
+    } finally {
+        $active = false;
+    }
 }
 
 function read_work($site, $post_id) {
