@@ -110,6 +110,106 @@ gates. This endpoint does not complete lifecycle recovery or enable writers.
 `wordpress/tests/changes.php` exercises real registered REST dispatch in the
 isolated CLI test site; it is not HTTP authentication or UI acceptance.
 
+## Selected-article reconciliation contract (not implemented)
+
+The change check above is an observation, not a reconciliation service. This
+section defines the next implementation boundary; it adds no route, source
+schema, persistent checkpoint or capability. Work/import/trusted-source/preview
+and all writer features remain unavailable until their own gates pass.
+
+Reconciliation operates on one explicitly selected article and its actual
+referenced media. Keep the current native public snapshot, retained public
+baseline, private work revision/base/content and local confirmed checkpoint
+separate. A missing work draft is not empty content; an unavailable work reader
+is not proof that no draft exists. The internal storage's
+`np-internal-row-v1` baseline and the legacy client's journal hashes are not
+`np-public-v1` or a paired content/checkpoint version.
+
+Before presenting an actionable comparison, verify the configured HTTPS origin,
+site, current actor, article ID, current object permissions and supported
+versions. A home-URL binding alone cannot distinguish a restored or cloned site.
+An association established elsewhere, an operation result or a matching title
+does not authorize silently rebinding a local note. Missing/deleted objects,
+changed ownership, missing media, unsupported state or permission errors stop
+the selected operation; retain existing local/work/journal data and do not
+create another article or fetch arbitrary third-party resources.
+
+### Source correspondence
+
+Retaining Markdown does not establish that it describes current public HTML.
+A future trusted public source must have a service-established publication
+association to this site/article, its complete validated content and media,
+and the content/render versions and accepted public state from that operation.
+Reading an arbitrary meta value, successful re-rendering alone, a timestamp,
+revision ID, matching body text or an owner marker cannot establish that
+association. A future source schema must avoid self-referential fingerprints;
+this contract does not extend the current Snapshot schema or its accepted
+inputs. In particular, the current collector still refuses
+`_notepress_public_source`.
+
+When the recorded public state no longer matches the current accepted snapshot,
+preserve the source and work as historical material, but do not label them the
+current public source or silently advance their bases. Unsupported or missing
+association/version data requires explicit source alignment. No automatic HTML
+reverse conversion or adoption of another store is permitted. First alignment
+must show the selected source and current public differences for confirmation;
+it must not change the public article as a side effect. How that alignment is
+persisted remains part of the gated writer implementation.
+
+### Comparison and confirmation
+
+Only classify the following states when both sides have complete, supported
+content and a valid common checkpoint. Compare local representation and remote
+content in their respective versioned domains, including title, excerpt,
+terms and verified media mappings; raw Markdown equality alone is insufficient.
+Published content and effective private work remain separately identified.
+
+| Observed state | Permitted next step after the corresponding feature exists |
+| --- | --- |
+| Neither side changed | Show aligned; no repeated save or publication |
+| Only local changed | Offer explicit save against the freshly observed work revision and public base |
+| Only remote changed | Show differences; explicit confirmation may update the original note |
+| Both changed and complete effective content is equal | Verify the conversion/media mapping and confirm checkpoint alignment; no new draft or publication |
+| Both changed and content differs | Preserve the original note and remote work; offer an explicit comparison copy for manual merge |
+| Common checkpoint, trusted source or supported mapping is missing; work is based on older public state | Require explicit alignment/conflict resolution; no inferred unchanged state or automatic rebase |
+
+Confirmation binds the selected site/actor/article/note, exact local editor and
+disk state, current public fingerprint, work revision/base, source/content
+versions and media mapping. Before local writeback, recheck remote state and
+all relevant local buffers, including unsaved/multiple-window edits. A change
+cancels that intent and requires a new comparison. Preserve frontmatter,
+path and association; do not rename from a remote title. Establish scoped
+recovery material before writing and read back before advancing a checkpoint.
+User-facing alignment is not a publication receipt or a writer lock. These
+checks do not establish atomicity between a remote observation and a local
+write, or between a read and a later server write.
+
+### Uncertain operations and returning sessions
+
+Resolve a pending operation before an action that would reuse its intent,
+change its association or assume its result. Read-only inspection may continue.
+Retain the original journal and operation identity, request digest,
+site/actor/article binding and observed results; do not mint a replacement
+operation merely because the plugin was disabled, upgraded or re-enabled.
+The existing internal operation store is not yet an external recovery API.
+
+Future recovery must check an operation result against its original request
+and exact objects. A committed result proves that historical operation, not
+that the article is still unchanged: independently read current state and
+compare it with the committed result before offering further actions.
+A missing result, 404, permission/transport failure or absent discovery
+capability does not prove rollback or safe replay. A result mismatch remains
+unresolved; neither a matching title/body nor a new article search resolves it.
+If the recorded exact object can be inspected, retain the findings for explicit
+resolution without manufacturing an idempotency guarantee.
+
+Fresh reads and confirmations are required on returning to an operation;
+activation hooks, old previews and management markers cannot renew an intent.
+Normal enable/disable and retained data do not guarantee that earlier native
+or plugin requests have drained. In-flight writes and complete media/owner
+maintenance still need a separate verified writer boundary before any external
+save, adoption, preview qualification or publication can be enabled.
+
 ## Internal authoritative rendering candidate
 
 `NotePress\Render\render(markdown)` returns LF-normalized Markdown, filtered HTML,
