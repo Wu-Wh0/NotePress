@@ -359,7 +359,7 @@ permission context each provide different guarantees.
 | Core entry | First relevant effects and required tail |
 | --- | --- |
 | REST ordinary post create/update/delete, autosave/revision | Check actual object capability after admission; `wp_insert_post`/`wp_update_post` can write posts, terms and meta. Controller term/meta/additional-field handling and hooks must finish before admission ends. |
-| Classic `post.php`, new-post screen, quick/bulk edit and autosave | `edit_post` can change formats/meta before `wp_update_post`; afterward it fixes attachment links and writes the edit lock. A GET new-post screen can create an auto-draft. HTTP verb is not an admission classifier. |
+| Classic `post.php`, new-post screen, quick/bulk edit and autosave | `edit_post` can change formats/meta before `wp_update_post`; afterward it fixes attachment links and writes the edit lock. A GET new-post screen can create an auto-draft. HTTP verb alone does not establish read-only work. |
 | Standard category/tag REST and admin single/AJAX/bulk operations | Enter before object or batch preflight; term/term-taxonomy updates, hierarchy repair, relationship/count changes and their hooks remain in the request boundary. Existing capability/batch guards do not become low-level taxonomy vetoes. |
 | REST media create, classic/async/AJAX upload | Upload directory creation and file movement precede attachment insertion. REST calls `wp_after_insert_post` before generating image sub-sizes and storing attachment metadata. |
 | Media metadata/alt/association updates, image edit/restore/crop/sub-size retry | Reject protected or unverifiable resources before the first file/metadata change. Image save can precede sub-size generation and metadata writes; failure cleanup can delete another file afterward. |
@@ -389,11 +389,10 @@ fatal/process exit and file effects need independent proof. Database disconnect
 must not release this gate while the native process can continue.
 
 There is no implicit shared-to-exclusive upgrade, lock on a second inode, or
-writer exception based only on actor identity. An eventual writer router must
-enter exclusive admission before target work; if it drops bootstrap shared
-admission first, no target effect or reusable decision may precede that drop.
-All checks restart after exclusive acquisition. The private CLI fixture does not
-prove that future HTTP router.
+writer exception based only on actor identity. The HTTP candidate below selects
+exclusive admission at bootstrap; it does not drop and reacquire a shared gate.
+A private CLI fixture cannot establish HTTP admission, and observing HTTP
+admission cannot establish a business transaction or publication.
 
 The control file belongs in stable plugin-managed application storage beneath
 `WP_CONTENT_DIR`, outside uploads, temporary storage and the replaceable plugin
@@ -426,6 +425,56 @@ may continue while its shared OS lock remains held; a NotePress transaction must
 never reconnect/retry a business statement. Connection loss or an uncertain
 COMMIT keeps operation recovery pending until an independent exact read proves
 the outcome. An observation that a connection vanished is not a rollback receipt.
+
+### Candidate direct HTTP writer entry
+
+A controlled HTTP operation uses original method `POST` and the exact
+`X-NotePress-Admission: exclusive-v1` header. The earliest eligible NotePress
+bootstrap selects exclusive admission only for that combination; other native
+requests, including ordinary POST, retain shared admission. The marker expresses
+public lock intent, not identity, capability, author approval or a write bypass.
+It contains no secret and adds no browser approval step.
+
+Missing, stripped, unknown or combined duplicate marker values cannot admit a
+controlled writer. Such requests must fail before target work; never upgrade
+their shared admission, fall back to native content overwrite or replay a write.
+An anonymous request with the correct marker still needs ordinary WordPress
+authentication and object capabilities. A proxy that removes the marker causes
+safe refusal, not weaker protection.
+
+Admission must precede identity/role initialization. In the supported default
+local object cache, core may already have loaded role definitions in `alloptions`
+before plugin bootstrap. Refresh that per-request runtime cache after acquisition
+and before normal authentication and role initialization. Do not flush a shared
+persistent cache as a substitute. Earlier initialized identity/roles, drop-ins
+and persistent caches require separately verified handling; otherwise controlled
+writing remains unavailable.
+
+Normal core REST authentication runs unchanged. Its completion filter can capture
+the canonical main route from core's parsed `rest_route`; the first subsequent
+matching `rest_pre_dispatch` identifies the actual primary request object. A
+successful authentication-filter result alone does not prove a logged-in actor.
+The permission callback and controlled service must both require original POST,
+no `_method` or `X-HTTP-Method-Override`, retained exclusive admission, the exact
+declared route and the same primary request object, then check the real user and
+fresh object permissions. Core batch subrequests and different internal/cloned
+request objects cannot borrow that primary context. Passing the same object back
+through trusted PHP is not rejected by identity comparison alone; inspect and
+constrain that reentry before enabling the controlled service. No raw-URL
+heuristic or REST server boolean is evidence of primary request identity.
+
+Making every native POST exclusive would break core synchronous loopbacks:
+`wp_edit_theme_plugin_file` waits for same-site GET requests, and Site Health
+uses a same-site POST. Their parent requests must remain shared so their native
+children can enter shared admission too. A controlled exclusive writer must not
+make synchronous PHP loopbacks to this site or forward its exclusive marker to
+children; neither path receives a lock-inheritance bypass. Inspect the complete
+controlled call chain before enabling it.
+
+An HTTP observation route can prove mode selection, acquisition before core
+authentication, primary-context refusal and ordinary loopback compatibility.
+It does not prove ownership changes, atomic storage, browser nonce handling,
+HTTPS, a write endpoint or the lifecycle/deployment readiness described below.
 
 ### Atomic owner and media relationship
 
@@ -483,9 +532,24 @@ contract; waiting `max_execution_time` alone is not such proof. Retaining data o
 deactivation is separate from maintaining native write protection. Do not claim
 protection while the responsible code is absent.
 
+Activation/deactivation hooks alone cannot certify readiness. Core's
+`activate_plugin` and `deactivate_plugins` have silent modes, and
+`Plugin_Upgrader` can suppress deactivation hooks during upgrade. The activation
+request also begins before the new plugin joins normal active-plugin bootstrap.
+An unchanged activation option or an uncalled hook is not proof that every
+in-flight request entered the current gate.
+
+Recovery-mode pause storage is keyed by recovery session. Outside an active
+recovery session, `WP_Paused_Extensions_Storage::get_option_name` cannot resolve
+that session's storage. An empty `wp_paused_plugins()->get_all()` in a normal
+request therefore does not establish that no other request can skip NotePress.
+Do not treat that observation, plugin activation or a successful local flock
+probe as automatic deployment admission. A concrete lifecycle support and
+reconciliation mechanism is still required; no hook-only ready flag is defined.
+
 The private controlled-runtime proof, if passing, establishes only its recorded
 Apache/CLI overlap, failure and fixture-transaction cases. General-host detection,
-live activation/upgrade/recovery behavior, the HTTP exclusive-writer entry,
-actual product schema/index guards and media entry coverage remain separate
-implementation/acceptance gates. Keep external writes closed until those
+live activation/upgrade/recovery behavior, the product HTTP writer and its whole
+call chain, actual product schema/index guards and media entry coverage remain
+separate implementation/acceptance gates. Keep external writes closed until those
 prerequisites are resolved; do not fill the gaps with a generic lock framework.
