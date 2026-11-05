@@ -33,7 +33,8 @@ if (($argv[1] ?? '') === 'worker') {
     verify(get_post_meta($job['request']['post'], '_notepress_test_run', true) === $job['run'], 'child_owned_fixture');
     if ($job['hold']) {
         $hold = static function ($query) {
-            if (str_starts_with($query, 'INSERT INTO ' . tables()['versions'])) {
+            if (str_starts_with($query, 'INSERT INTO ' . tables()['versions']) ||
+                str_starts_with($query, "UPDATE " . tables()['articles'] . " SET state='released'")) {
                 echo "READY\n";
                 flush();
                 usleep(800000);
@@ -53,8 +54,15 @@ global $wpdb, $wp_version;
 $run = 'np-paired-' . bin2hex(random_bytes(5));
 $actors = [];
 foreach (['owner', 'other'] as $label) {
-    $actor = wp_insert_user(['user_login' => $run . '-' . $label,
-        'user_pass' => bin2hex(random_bytes(24)), 'role' => 'author']);
+    $configured = $label === 'owner' ? getenv('NOTEPRESS_HTTP_ACTOR') : false;
+    if ($configured !== false && $configured !== '') {
+        $actor = filter_var($configured, FILTER_VALIDATE_INT);
+        verify(is_int($actor) && $actor > 0 && user_can($actor, 'edit_posts') && !user_can($actor, 'manage_options'),
+            'explicit_synthetic_http_author');
+    } else {
+        $actor = wp_insert_user(['user_login' => $run . '-' . $label,
+            'user_pass' => bin2hex(random_bytes(24)), 'role' => 'author']);
+    }
     verify(!is_wp_error($actor), 'new_synthetic_actor');
     $actors[$label] = (int) $actor;
 }
@@ -130,10 +138,14 @@ $state = static function () use ($wpdb, $posts, $images, $actors, $paths, $term_
     }
     $data[] = $wpdb->get_results($wpdb->prepare('SELECT * FROM ' . \NotePress\Storage\table() .
         ' WHERE actor_id IN (%d,%d) ORDER BY actor_id,operation_id', $actors['owner'], $actors['other']), ARRAY_A);
-    $data[] = array_map(static fn($path) => hash_file('sha256', $path), $paths);
+    $data[] = array_map(static fn($path) => is_file($path) ? hash_file('sha256', $path) : null, $paths);
     verify($wpdb->last_error === '', 'fixture_state_read');
     return hash('sha256', serialize($data));
 };
+if (($argv[1] ?? '') === 'owner-epoch') {
+    require __DIR__ . '/owner-epoch.php';
+    exit;
+}
 if (($argv[1] ?? '') === 'authority-gap') {
     $adopt = $request_for($post_id, 'gap-adopt');
     $adopted = save_work($adopt);

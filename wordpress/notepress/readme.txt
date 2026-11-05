@@ -12,7 +12,7 @@ Older and newer environments have not been verified.
 
 == Installation ==
 Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload Plugin.
-Activate NotePress. Activation creates an empty internal InnoDB operations table;
+Activate NotePress. Activation creates empty internal InnoDB operation and paired-work tables;
 no existing article is adopted or changed.
 Use only a separate test site until the paired product is accepted.
 
@@ -31,7 +31,8 @@ It provides no external render/write route, preview eligibility or publication.
 GET capabilities, paginated metadata, single-post reading, exact complete-work
 operation recovery and a selected-post change check are provided.
 Operation recovery requires the original request hash and current object
-permissions, and returns only a validated historical np-work-result-v1. Missing
+permissions, and returns only a validated historical np-work-result-v1 or
+np-owner-result-v1. Missing
 or refused results do not prove rollback or safe retry. Old text-only operation
 schemas are not exposed. Recovery never saves, replays or renews a write intent.
 The change check compares an optional complete
@@ -51,8 +52,12 @@ Article-level guards reject native post updates, trash/untrash/delete and protec
 metadata writes for active/frozen or invalid NotePress owner records. Owner/source
 metadata cannot be written through native metadata APIs on ordinary posts.
 Paired article reads retain the author's original core permissions and report a
-read-only mode without claiming the article is unmanaged. No ownership writer,
-adoption API, media protection or adoption-race lock is implemented.
+read-only mode without claiming the article is unmanaged. No external ownership
+writer, adoption API, media protection or adoption-race lock is implemented.
+The internal paired service can release ownership while retaining complete
+work/history and a durable epoch tombstone; explicit re-adoption advances the
+epoch and validates newly confirmed content. Ordinary plugin enable/disable
+never requires a per-post release.
 Referenced category/tag edit_term/delete_term capabilities are guarded, including
 category ancestors. Standard term-list bulk delete checks the entire selection
 before deleting; assignment and unrelated resource edits remain native.
