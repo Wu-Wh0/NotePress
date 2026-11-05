@@ -17,6 +17,7 @@ Only ordinary `post` objects in `draft` or `publish` without a password are in s
 | `/capabilities` | Actor ID, site binding, candidate protocol/plugin versions and explicit feature flags; all write/preview/import/trusted-Markdown features are false |
 | `/posts?page=1&per_page=20` | Only the current user's editable article metadata, stable ID ascending order, pagination and totals; page >= 1 and per_page 1–100 |
 | `/posts/{id}` | Site/actor, stored native `public` data and explicit unavailable work/source/version fields; other owners return 403, unsupported/missing objects 404 |
+| `/posts/{id}/changes?base=<fingerprint>` | Fresh accepted Snapshot and optional baseline comparison for one selected article; read-only observation, never write authorization |
 
 Site identity is `np-home-sha256:` plus SHA-256 of the exact core `home_url('/')`.
 It is a URL binding, not a secret or installation UUID. A URL change changes it;
@@ -34,9 +35,10 @@ describes this API's access mode, not the article's adoption status;
 The paired reader can read the current author's managed articles using the
 underlying core edit capabilities, even when native editing is blocked.
 
-Fingerprint/content/render versions, public fingerprint, revision/public base
-and preview receipt are null/unavailable. No partial hash is presented as a full
-fingerprint. There are no create, save, adopt, import, preview, publish or media
+The basic article reader's fingerprint/content/render versions, public fingerprint,
+revision/public base and preview receipt remain null/unavailable. The separate
+change checker below exposes the existing accepted Snapshot, not a partial hash.
+There are no create, save, adopt, import, preview, publish or media
 routes. Installation does not claim articles, save secrets or modify their data.
 Activation creates an empty InnoDB operations table for the internal service.
 Core authentication errors retain core behavior, including invalid session nonces.
@@ -50,6 +52,63 @@ budgets require cross-end verification before capability advertisement.
 The package includes an internal authoritative renderer. Discovery reports its
 `internal_renderer.available/missing` status separately; this does not enable
 external feature flags or populate public render versions.
+
+## Read-only selected-post change check
+
+Discovery advertises `features.check_post_changes=true`,
+`versions.change_check=np-change-check-v1` and
+`versions.change_check_fingerprint=np-public-v1`. These version keys apply only
+to this route; the basic reader's versions and unavailable fields do not change.
+All work/import/trusted-source/preview/publish/media-write features remain false.
+
+`GET /notepress/v1/posts/{id}/changes` reuses the paired reader's authentication,
+current author and underlying core edit capabilities, including its narrowly
+scoped managed-article read path. It does not relax native write permissions.
+Only one explicitly selected own ordinary draft/published post without a password
+is accepted. The existing Snapshot collector rejects unsupported source/owner,
+dynamic content, external media and budget failures rather than returning a
+partial comparison.
+
+The optional `base` is the complete `np-public-v1:sha256:` fingerprint with exactly
+64 lowercase hexadecimal digits. Explicit empty/null, arrays, partial hashes,
+other versions, uppercase hashes and trailing bytes return
+`notepress_invalid_base` with HTTP 400; they are not treated as an absent baseline.
+The same 401/403/404 permission and object errors as the paired reader apply.
+Snapshot failures retain their existing errors and return no comparison payload.
+
+A success contains `schema=np-change-check-v1`, current `site`/`actor`/`post`
+binding, `mode=paired-read-only`, `current` with the unmodified
+`{schema, snapshot, fingerprint}` Snapshot result, `comparison`, and
+`write_authorized=false`. Comparison is `baseline-required` when `base` is
+absent, `matches` for exact current fingerprint equality, or `changed` otherwise.
+The fingerprint includes the site and article identity; a baseline from another
+object is not an interchangeable content hash. Stored HTML remains untrusted
+display content and must use an isolated viewer or text.
+
+This route neither persists/rebases a baseline nor creates an operation result,
+work draft, source mapping or preview receipt. A match describes the observed
+accepted state only: it does not prove uninterrupted history, successful handoff,
+current ownership eligibility for a writer, or an atomic compare-and-swap.
+State can change after collection. Revision IDs and modified timestamps are not
+used as substitutes for the complete snapshot.
+
+The ordinary plugin can be enabled or disabled normally. Deactivation/uninstall
+preserves article/source/work/revision/media data and does not leave persistent
+MU protection executing. While disabled, native WordPress editing may continue;
+the paired client must refuse unavailable features rather than fall back to
+legacy writes. Returning to a selected article requires fresh comparison against
+retained baselines, preserving old work and requiring explicit reconciliation
+when public state changed. Old Markdown must not be presented as current source
+merely because it remains stored after native HTML changes. Existing uncertain
+operations must be resolved, not recreated after reactivation.
+
+Core revisions may help explain changes, but can be disabled/trimmed and do not
+cover every protected field or media byte. A missing revision or unchanged
+timestamp does not establish unchanged state. In-flight operations during
+activation/deactivation and read/write races remain separate implementation
+gates. This endpoint does not complete lifecycle recovery or enable writers.
+`wordpress/tests/changes.php` exercises real registered REST dispatch in the
+isolated CLI test site; it is not HTTP authentication or UI acceptance.
 
 ## Internal authoritative rendering candidate
 
@@ -177,9 +236,10 @@ it must never run against an author site or vault.
 
 `NotePress\Snapshot\read(site, post_id)` is an internal read-only PHP service.
 It returns `schema=np-public-v1`, a complete accepted `snapshot` object and
-`np-public-v1:sha256:` plus SHA-256 of its canonical bytes. It does not change the
-storage module's internal row baseline, REST versions/features or unavailable
-work/fingerprint response fields. Article-level native write protection is
+`np-public-v1:sha256:` plus SHA-256 of its canonical bytes. The separate read-only
+change-check route above exposes this result. It does not change the storage
+module's internal row baseline or the basic reader's unavailable work/fingerprint
+response fields. Article-level native write protection is
 available as described below; adoption, resource protection and publication
 remain unavailable. This collector is not an atomic cross-table/filesystem CAS.
 
@@ -341,9 +401,14 @@ Media protection, ownership writing, adoption and publication remain unavailable
 permissions. It separates real core capability/REST dispatch checks from a
 synthetic admin screen/list-table hook test; neither is HTTP/nonce or GUI acceptance.
 
-## Admission and media-maintenance contract: not implemented
+## Investigated admission and media-maintenance candidate: not implemented
 
-The following is a precondition for an ownership writer, not an additional
+The following records a conditional admission/media approach investigated before
+the normal enable/disable lifecycle direction above was confirmed. It is not a
+requirement to install MU code, retain executing protection after deactivation,
+or stop a host for ordinary plugin activation. Its technical observations remain
+limited to admitted requests and the stated runtime conditions; a future writer
+still needs a concrete lifecycle and concurrency contract. It is not an additional
 implemented endpoint or protection claim. The shipped candidate has no request
 admission or media reverse index. Its external write, work, preview and publish
 flags stay false. A private fixture proof cannot authorize those flags.

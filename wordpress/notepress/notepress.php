@@ -76,11 +76,12 @@ function capabilities() {
         'site' => site_binding(),
         'actor' => get_current_user_id(),
         'features' => [
-            'list_posts' => true, 'read_post' => true, 'trusted_markdown' => false,
+            'list_posts' => true, 'read_post' => true, 'check_post_changes' => true, 'trusted_markdown' => false,
             'work_read' => false, 'save_work' => false, 'import' => false,
             'preview' => false, 'preview_receipt' => false, 'publish' => false, 'media_write' => false,
         ],
-        'versions' => ['fingerprint' => null, 'content' => null, 'render' => null],
+        'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
+            'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1'],
         'internal_renderer' => Render\availability(),
     ];
 }
@@ -126,6 +127,31 @@ function read_post($request) {
     ];
 }
 
+function check_post_changes($request) {
+    $allowed = readable_post($request);
+    if (is_wp_error($allowed)) {
+        return $allowed;
+    }
+    $parameters = $request->get_params();
+    $has_base = array_key_exists('base', $parameters);
+    $base = $has_base ? $parameters['base'] : null;
+    if ($has_base && (!is_string($base) || !preg_match('/\Anp-public-v1:sha256:[a-f0-9]{64}\z/', $base))) {
+        return new \WP_Error('notepress_invalid_base', 'A complete np-public-v1 fingerprint is required.', ['status' => 400]);
+    }
+    $site = site_binding();
+    $post_id = (int) $request['id'];
+    $current = Snapshot\read($site['id'], $post_id);
+    if (is_wp_error($current)) {
+        return $current;
+    }
+    return [
+        'schema' => 'np-change-check-v1', 'site' => $site, 'actor' => get_current_user_id(), 'post' => $post_id,
+        'mode' => 'paired-read-only', 'current' => $current,
+        'comparison' => !$has_base ? 'baseline-required' : (hash_equals($current['fingerprint'], $base) ? 'matches' : 'changed'),
+        'write_authorized' => false,
+    ];
+}
+
 add_action('rest_api_init', static function () {
     register_rest_route('notepress/v1', '/capabilities', [
         'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\capabilities',
@@ -141,6 +167,11 @@ add_action('rest_api_init', static function () {
     ]);
     register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)', [
         'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\read_post',
+        'permission_callback' => __NAMESPACE__ . '\\readable_post',
+        'args' => ['id' => ['type' => 'integer', 'minimum' => 1]],
+    ]);
+    register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)/changes', [
+        'methods' => \WP_REST_Server::READABLE, 'callback' => __NAMESPACE__ . '\\check_post_changes',
         'permission_callback' => __NAMESPACE__ . '\\readable_post',
         'args' => ['id' => ['type' => 'integer', 'minimum' => 1]],
     ]);
