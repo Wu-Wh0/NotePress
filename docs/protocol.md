@@ -279,7 +279,7 @@ and migration remain separate verification layers.
 
 `storage.php` provides internal PHP functions, not REST endpoints:
 `NotePress\Storage\read_work(site, post)`, `save_work(request)` and
-`read_operation(site, post, operation_id)`. All advertised write/work features
+`read_operation(site, post, operation_id, expected_request_hash)`. All advertised write/work features
 remain false and the REST reader continues to report work as unavailable.
 This is private text custody, not article adoption or trusted rendering.
 
@@ -320,6 +320,29 @@ Operation records contain request digests and result IDs/revision/base/content
 hash only, without source text. Same-operation replay returns the original
 result, even after a later work revision; changed payloads are conflicts.
 Lookup and replay still require the current actor/site/post ownership and rights.
+Recovery additionally requires the caller's original expected request digest,
+exactly 64 lowercase hexadecimal digits. Its bytes are the existing SHA-256 of
+the complete save request after snapshot text is normalized from CRLF/CR to LF,
+snapshot keys are reconstructed in `markdown/title/excerpt/media/terms` order,
+and top-level request keys are sorted with `SORT_STRING`. Encoding uses
+`JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR` without
+changing existing request-digest bytes. This digest has no added prefix; it is
+not a public/content fingerprint, an internal native-row baseline, the result's
+snapshot hash or a legacy client hash. A caller may retain this digest with its
+operation identity without persisting source text.
+
+Lookup strictly validates the site-binding shape, positive integer post ID,
+the same 1–64-character ASCII operation ID syntax and expected digest before
+querying. Missing/invalid/noncanonical digests, including an omitted legacy
+fourth argument, return `notepress_internal_invalid_request` (422). A different
+valid digest or malformed stored digest returns
+`notepress_internal_operation_payload_conflict` (409), without a result payload.
+The same safe stored/expected request-hash check is reused during save, replay
+and exact result readback. Historical complete results retain their original
+bytes and revision even after later work; they do not describe current work.
+An absent or pending result returns `notepress_internal_pending` (503). Missing,
+mismatching, malformed or unreadable results remain unresolved and never grant
+permission to mint a replacement operation or retry a create.
 Affected caches are invalidated after commit/rollback, including an inserted work
 ID recovered from the transaction if a core hook throws before returning it.
 Cleanup errors are recorded and cannot mask a pending outcome. Hooks and other external

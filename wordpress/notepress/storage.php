@@ -199,11 +199,23 @@ function read_work($site, $post_id) {
     }
 }
 
-function operation_result($entry, $site, $post_id) {
-    if (!$entry || $entry['site_binding'] !== $site || (int) $entry['post_id'] !== $post_id ||
+function require_operation_request($entry, $request_hash) {
+    if (!is_string($entry['request_hash'] ?? null) || !preg_match('/^[a-f0-9]{64}$/D', $entry['request_hash']) ||
+        !is_string($request_hash) || !preg_match('/^[a-f0-9]{64}$/D', $request_hash) ||
+        !hash_equals($entry['request_hash'], $request_hash)) {
+        throw new Failure('operation_payload_conflict', 409);
+    }
+}
+
+function operation_result($entry, $site, $post_id, $request_hash) {
+    if (!$entry) {
+        throw new Failure('pending', 503);
+    }
+    if ($entry['site_binding'] !== $site || (int) $entry['post_id'] !== $post_id ||
         (int) $entry['actor_id'] !== get_current_user_id()) {
         throw new Failure('operation_binding_conflict', 409);
     }
+    require_operation_request($entry, $request_hash);
     if ($entry['state'] !== 'complete') {
         throw new Failure('pending', 503);
     }
@@ -219,12 +231,18 @@ function operation_result($entry, $site, $post_id) {
     return $result;
 }
 
-function read_operation($site, $post_id, $operation_id) {
+function read_operation($site, $post_id, $operation_id, $request_hash = null) {
     global $wpdb;
     try {
+        if (!is_string($site) || !preg_match('/^np-home-sha256:[a-f0-9]{64}$/D', $site) ||
+            !is_int($post_id) || $post_id < 1 ||
+            !is_string($operation_id) || !preg_match('/^[A-Za-z0-9._:-]{1,64}$/D', $operation_id) ||
+            !is_string($request_hash) || !preg_match('/^[a-f0-9]{64}$/D', $request_hash)) {
+            throw new Failure('invalid_request', 422);
+        }
         authorize($site, row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id)));
         return operation_result(row($wpdb->prepare('SELECT * FROM ' . table() . ' WHERE actor_id=%d AND operation_id=%s',
-            get_current_user_id(), $operation_id)), $site, $post_id);
+            get_current_user_id(), $operation_id)), $site, $post_id, $request_hash);
     } catch (\Throwable $failure) {
         return error($failure);
     }
@@ -293,15 +311,13 @@ function save_work($request) {
         sql($wpdb->prepare("INSERT INTO $table (actor_id,operation_id,site_binding,post_id,request_hash,state) VALUES (%d,%s,%s,%d,%s,'pending') ON DUPLICATE KEY UPDATE actor_id=actor_id",
             $request['actor'], $request['operation_id'], $request['site'], $request['post'], $request_hash));
         $entry = row($wpdb->prepare("SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s FOR UPDATE", $request['actor'], $request['operation_id']));
-        if (!$entry || !hash_equals($entry['request_hash'], $request_hash)) {
-            throw new Failure('operation_payload_conflict', 409);
-        }
+        require_operation_request($entry, $request_hash);
         $post_id = $request['post'];
         $cache_ids[] = $post_id;
         $post = row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d FOR UPDATE", $post_id));
         authorize($request['site'], $post);
         if ($entry['state'] === 'complete') {
-            $result = operation_result($entry, $request['site'], $post_id);
+            $result = operation_result($entry, $request['site'], $post_id, $request_hash);
             sql('ROLLBACK');
             $transaction = false;
         } else {
@@ -338,7 +354,7 @@ function save_work($request) {
             sql($wpdb->prepare("UPDATE $table SET state='complete',result_json=%s WHERE actor_id=%d AND operation_id=%s",
                 encode($result), $request['actor'], $request['operation_id']));
             $recorded = row($wpdb->prepare("SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s", $request['actor'], $request['operation_id']));
-            if (operation_result($recorded, $request['site'], $post_id) !== $result) {
+            if (operation_result($recorded, $request['site'], $post_id, $request_hash) !== $result) {
                 throw new Failure('write_readback_failed', 500);
             }
             $commit_attempted = true;
@@ -346,7 +362,7 @@ function save_work($request) {
             $transaction = false;
             $cache_attempted = true;
             $cache_ok = clear_caches($cache_ids);
-            if (!$cache_ok || read_operation($request['site'], $post_id, $request['operation_id']) !== $result ||
+            if (!$cache_ok || read_operation($request['site'], $post_id, $request['operation_id'], $request_hash) !== $result ||
                 work($post_id, $request['actor']) !== $saved) {
                 throw new Failure('pending', 503);
             }
