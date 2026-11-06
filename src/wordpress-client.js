@@ -192,7 +192,7 @@ function createRequestJson({ origin, basePath, username, secret, signal, timeout
   };
 }
 
-function createWordPressClient(options) {
+function createRestConnection(options) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) throw fail('client options are required', { code: 'INVALID_ARGUMENT' });
   const { siteUrl, username, secret, signal, timeoutMs = DEFAULT_TIMEOUT_MS,
     maxResponseBytes = DEFAULT_MAX_RESPONSE_BYTES, trustedCa } = options;
@@ -205,6 +205,11 @@ function createWordPressClient(options) {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || !Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1) throw fail('limits must be positive safe integers', { code: 'INVALID_ARGUMENT' });
   if (trustedCa !== undefined && !(Buffer.isBuffer(trustedCa) || typeof trustedCa === 'string')) throw fail('trustedCa must be a certificate string or Buffer', { code: 'INVALID_ARGUMENT' });
   const requestJson = createRequestJson({ origin, basePath, username, secret, signal, timeoutMs, maxResponseBytes, trustedCa });
+  return { origin, basePath, requestJson };
+}
+
+function createWordPressClient(options) {
+  const { requestJson } = createRestConnection(options);
   return {
     async probe() {
       const [index, user] = await Promise.all([
@@ -300,4 +305,4 @@ function createWordPressClient(options) {
   };
 }
 
-module.exports = { createWordPressClient, WordPressClientError };
+module.exports = { createWordPressClient, createRestConnection, WordPressClientError };
