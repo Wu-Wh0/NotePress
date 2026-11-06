@@ -1,85 +1,437 @@
 (() => {
-  const button = document.getElementById('notepress-preview-check');
-  const status = document.getElementById('notepress-preview-status');
-  const frame = document.getElementById('notepress-preview-frame');
-  const title = document.getElementById('notepress-preview-title');
-  const excerpt = document.getElementById('notepress-preview-excerpt');
-  if (!button || !status || !frame) return;
+  const element = (id) => document.getElementById(`notepress-${id}`);
+  const status = element('preview-status');
+  const frame = element('preview-frame');
+  const fields = ['title', 'excerpt', 'markdown'].map((name) => element(`author-${name}`));
+  if (!status || !frame || fields.some((field) => !field)) return;
+  const binding = { site: notePressPreview.site, actor: notePressPreview.actor, post: notePressPreview.post };
+  if (!Number.isSafeInteger(binding.actor) || binding.actor < 1 ||
+      !Number.isSafeInteger(binding.post) || binding.post < 1 ||
+      typeof binding.site !== 'string' || !/^np-home-sha256:[a-f0-9]{64}$/.test(binding.site)) {
+    status.textContent = '文章或身份无法准确表示，已停止读取和写入。';
+    return;
+  }
+  const path = `posts/${binding.post}`;
+  const slot = `notepress-author-v1:${location.origin}:${binding.site}:${binding.actor}:${binding.post}`;
+  const actions = ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'];
+  let observed;
+  let checkpoint;
+  let initialInput;
+  let terms = { category: [], post_tag: [] };
+  let termNames = [];
+  let previousInput;
+  let pending;
+  let original;
+  let missing = false;
+  let journalUnavailable = false;
+  let needsCheck = true;
+  let busy = false;
   let generation = 0;
+  let qualification;
+  let confirmation;
   let expiry;
-  const clear = () => {
+  const refuse = (message) => { throw new Error(message); };
+  const canonical = (value, depth = 0) => {
+    if (depth > 32) refuse('内容结构过深。');
+    if (value === null || typeof value === 'boolean') return String(value);
+    if (typeof value === 'number') {
+      if (!Number.isSafeInteger(value)) refuse('版本或身份无法准确表示。');
+      value = String(value);
+    }
+    if (typeof value === 'string') {
+      if (new TextDecoder().decode(new TextEncoder().encode(value)) !== value) refuse('文字编码无效。');
+      return `"${value.replace(/\r\n?/g, '\n').replace(/[\x00-\x1f"\\]/g, (character) =>
+        character === '"' ? '\\"' : character === '\\' ? '\\\\' :
+          `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`)}"`;
+    }
+    if (Array.isArray(value)) return `[${value.map((entry) => canonical(entry, depth + 1)).join(',')}]`;
+    if (value && Object.getPrototypeOf(value) === Object.prototype) {
+      const keys = Object.keys(value).sort();
+      if (keys.some((key) => !/^[\x20-\x7e]*$/.test(key))) refuse('内容字段无效。');
+      return `{${keys.map((key) => `${canonical(key, depth + 1)}:${canonical(value[key], depth + 1)}`).join(',')}}`;
+    }
+    refuse('内容类型无效。');
+  };
+  const hash = async (value) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
+    new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const input = () => ({ title: fields[0].value, excerpt: fields[1].value, markdown: fields[2].value,
+    terms: structuredClone(terms) });
+  const version = (state) => canonical(state);
+  const contentInput = (content) => ({
+    title: content.title, excerpt: content.excerpt, markdown: content.markdown,
+    terms: Object.fromEntries(['category', 'post_tag'].map((taxonomy) =>
+      [taxonomy, content.terms.filter((term) => term.taxonomy === taxonomy).map((term) => term.term_id)])),
+  });
+  const bound = (value) => Object.entries(binding).every(([key, entry]) => value?.[key] === entry);
+  const saved = () => observed?.authority.state === 'active' && observed.comparison === 'matches' &&
+    canonical(input()) === canonical(contentInput(observed.work.content));
+  const slotRead = () => {
+    try {
+      const raw = localStorage.getItem(slot);
+      if (raw === null) return null;
+      if (raw.length > 2048) refuse('操作记录不可用。');
+      const record = JSON.parse(raw);
+      if (Object.keys(record).sort().join(',') !==
+          'action,actor,operation_id,origin,post,request_hash,schema,site' ||
+          record.schema !== 'np-author-journal-v1' || record.origin !== location.origin || !bound(record) ||
+          !actions.includes(record.action) || !/^[A-Za-z0-9._:-]{1,64}$/.test(record.operation_id) ||
+          !/^[a-f0-9]{64}$/.test(record.request_hash)) refuse('操作记录不可用。');
+      return record;
+    } catch {
+      journalUnavailable = true;
+      refuse('操作记录无法核实，已阻止写入；请保留此页面。');
+    }
+  };
+  const locked = async (action) => {
+    if (!navigator.locks || !crypto.subtle) refuse('此浏览器无法安全保留操作状态，请使用支持的浏览器。');
+    return navigator.locks.request(slot, { ifAvailable: true }, async (lock) => {
+      if (!lock) refuse('另一标签页正在处理这篇文章，请稍后核查。');
+      return action();
+    });
+  };
+  const controls = () => {
+    const blocked = busy || !observed || needsCheck || pending || journalUnavailable || !navigator.locks || !crypto.subtle;
+    element('author-check').disabled = busy;
+    element('author-load').disabled = busy || !observed?.work || !!pending;
+    element('author-save').disabled = !!blocked;
+    element('author-save').textContent = observed?.authority.state === 'active' ?
+      (observed.comparison === 'changed' ? '确认对账并保存' : '保存工作稿') : '明确接入并保存';
+    element('author-release').disabled = !!blocked || observed.authority.state !== 'active';
+    element('preview-check').disabled = busy || !observed || needsCheck || !!pending || !saved();
+    element('author-publish').disabled = !!blocked || !qualification || !saved();
+    element('author-recover').disabled = busy;
+    element('author-retry').disabled = busy || !pending || !original || !missing ||
+      original.record.request_hash !== pending.request_hash || !navigator.locks;
+  };
+  const clearPreview = () => {
     clearTimeout(expiry);
+    qualification = null;
     frame.hidden = true;
     frame.removeAttribute('srcdoc');
   };
-  const read = async (path, options = {}) => {
-    if (new URL(notePressPreview.rest).origin !== location.origin) throw new Error('origin');
-    const response = await fetch(notePressPreview.rest + path, {
-      ...options,
-      credentials: 'same-origin',
-      cache: 'no-store',
-      redirect: 'error',
-      headers: { 'X-WP-Nonce': notePressPreview.nonce, ...options.headers },
-    });
-    if (!response.ok) throw new Error('request');
-    return response.json();
+  const invalidate = () => {
+    generation++;
+    confirmation = null;
+    element('author-confirm').checked = false;
+    clearPreview();
+    element('public-link').hidden = true;
+    controls();
   };
-  button.addEventListener('click', async () => {
-    const current = ++generation;
-    clear();
-    button.disabled = true;
-    status.textContent = '正在检查已保存的工作稿…';
+  const describe = (content, names = []) => content ?
+    `${content.title}\n\n摘要：${content.excerpt}\n\n分类/标签：${names.join('、')}\n\n${content.markdown}` : '没有服务器工作稿。';
+  const compare = () => {
+    element('comparison-local').textContent = describe(input(), termNames);
+    element('comparison-work').textContent = describe(observed?.work && contentInput(observed.work.content),
+      observed?.work?.content.terms.map((term) => term.name));
+    const native = observed?.current.snapshot.native;
+    element('comparison-native').textContent = native ?
+      `${native.post_title}\n\n摘要：${native.post_excerpt}\n\n${native.post_content}\n\n分类/标签：` +
+        observed.current.snapshot.terms.map((term) => term.name).join('、') : '当前状态尚未核实。';
+    element('author-terms').textContent = '分类/标签保留当前选定工作稿的设置：' +
+      termNames.join('、');
+  };
+  const read = async (route, options = {}) => {
+    if (new URL(notePressPreview.rest).origin !== location.origin) refuse('站点绑定不匹配。');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
     try {
-      const path = `posts/${notePressPreview.post}`;
-      const state = await read(`${path}/work`);
-      if (current !== generation) return;
-      if (state.schema !== 'np-work-state-v1' || state.site !== notePressPreview.site ||
-          state.actor !== notePressPreview.actor || state.post !== notePressPreview.post ||
-          state.authority?.state !== 'active' || state.comparison !== 'matches' || !state.work) {
-        throw new Error('state');
-      }
-      const request = {
-        schema: 'np-preview-request-v1',
-        site: notePressPreview.site,
-        actor: notePressPreview.actor,
-        post: notePressPreview.post,
-        writer_epoch: state.authority.writer_epoch,
-        revision: state.work.revision,
-        work_operation: state.work.operation_id,
-        base: state.current.fingerprint,
-        content_digest: state.work.content_digest,
-      };
-      const result = await read(`${path}/preview`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
+      const response = await fetch(notePressPreview.rest +
+        route.replace('?', notePressPreview.rest.includes('?') ? '&' : '?'), {
+        ...options, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'X-WP-Nonce': notePressPreview.nonce, ...options.headers },
       });
-      if (current !== generation) return;
-      const claims = result.preview?.claims;
-      if (result.schema !== 'np-http-preview-v1' || result.document_version !== 'np-preview-document-v1' ||
-          result.write_authorized !== false || result.preview?.write_authorized !== false ||
-          typeof result.document !== 'string' || result.document.length > 2097152 ||
-          !claims || Object.entries(request).some(([key, value]) => key !== 'schema' && claims[key] !== value) ||
-          !Number.isSafeInteger(claims.expires_at) || claims.expires_at * 1000 <= Date.now()) {
-        throw new Error('preview');
+      const result = await response.json();
+      if (!response.ok) {
+        const failure = new Error('服务器未确认操作，请检查变化或核查原操作。');
+        failure.code = result?.code;
+        throw failure;
       }
-      frame.setAttribute('sandbox', '');
-      title.textContent = state.work.content.title;
-      excerpt.textContent = state.work.content.excerpt;
-      frame.srcdoc = result.document;
-      frame.hidden = false;
-      status.textContent = '已核对当前工作稿；此预览不会保存或发布。';
-      expiry = setTimeout(() => {
-        if (current !== generation) return;
-        clear();
-        status.textContent = '预览已过期，请重新检查并预览。';
-      }, Math.min(claims.expires_at * 1000 - Date.now(), 300000));
-    } catch {
-      if (current !== generation) return;
-      clear();
-      status.textContent = '当前工作稿无法预览，可能尚未接入、内容已变化或权限不足。请重新检查。';
+      return result;
     } finally {
-      if (current === generation) button.disabled = false;
+      clearTimeout(timer);
     }
+  };
+  const send = (route, body, method = 'POST') => read(route, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const state = async () => {
+    const result = await read(`${path}/work`);
+    if (!bound(result) || result.schema !== 'np-work-state-v1' || result.write_authorized !== false ||
+        !['unmanaged', 'active', 'released'].includes(result.authority?.state) ||
+        !Number.isSafeInteger(result.authority.writer_epoch) || !Number.isSafeInteger(result.authority.revision) ||
+        result.authority.writer_epoch < 0 || result.authority.revision < 0 ||
+        !['baseline-required', 'matches', 'changed'].includes(result.comparison) ||
+        (result.work && (!bound(result.work) || result.work.schema !== 'np-work-version-v1')) ||
+        (result.authority.state !== 'unmanaged' && !result.work) ||
+        !/^np-native-state-v1:sha256:[a-f0-9]{64}$/.test(result.current?.fingerprint) ||
+        result.current.snapshot?.native?.ID !== binding.post ||
+        result.current.snapshot.native.post_author !== binding.actor) refuse('文章身份或当前状态无法核实。');
+    version(result);
+    return result;
+  };
+  const fill = (value) => {
+    const content = value.work ? contentInput(value.work.content) : {
+      title: value.current.snapshot.native.post_title, excerpt: value.current.snapshot.native.post_excerpt,
+      markdown: '', terms: contentInput({ terms: value.current.snapshot.terms }).terms,
+    };
+    fields.forEach((field, index) => { field.value = content[['title', 'excerpt', 'markdown'][index]]; });
+    terms = content.terms;
+    termNames = (value.work?.content.terms ?? value.current.snapshot.terms).map((term) => term.name);
+    initialInput = canonical(input());
+    checkpoint = version(value);
+    element('editor').disabled = false;
+  };
+  const run = async (action) => {
+    if (busy) return;
+    busy = true;
+    controls();
+    try { await action(); } catch (failure) {
+      status.textContent = pending ? '原操作尚未确认；保留记录，请核查结果，不要另行保存或发布。' :
+        (failure instanceof Error && /[\u3400-\u9fff]/.test(failure.message) ?
+          failure.message : '无法核实内容、权限或服务器状态，请重新检查。');
+    } finally {
+      busy = false;
+      controls();
+    }
+  };
+  const recover = async (record) => {
+    missing = false;
+    let result;
+    try {
+      result = await read(`${path}/operations/${record.operation_id}?request_hash=${record.request_hash}`);
+    } catch (failure) {
+      missing = failure.code === 'notepress_pending';
+      throw failure;
+    }
+    const schema = { 'adopt-work': 'np-work-result-v1', 'save-work': 'np-work-result-v1',
+      'reconcile-work': 'np-reconciliation-result-v1', 'release-work': 'np-owner-result-v1',
+      'publish-work': 'np-qualified-publication-result-v1' }[record.action];
+    const refused = result.schema === 'np-operation-refusal-v1';
+    const refusalValid = refused && result.outcome === 'not-committed' &&
+      typeof result.reason === 'string' && /^[a-z][a-z0-9_]{0,95}$/.test(result.reason) &&
+      Object.keys(result).sort().join(',') === 'action,actor,operation_id,outcome,post,reason,request_hash,schema,site';
+    if (!bound(result) || (refused ? !refusalValid : result.schema !== schema) || result.action !== record.action ||
+        result.operation_id !== record.operation_id || result.request_hash !== record.request_hash) {
+      refuse('原操作结果无法准确核实。');
+    }
+    let fresh;
+    try { fresh = await state(); } catch {}
+    if (canonical(slotRead()) !== canonical(record)) refuse('操作记录已改变，请重新核查。');
+    localStorage.removeItem(slot);
+    if (localStorage.getItem(slot) !== null) refuse('操作记录未能完成核查。');
+    pending = null;
+    original = null;
+    invalidate();
+    observed = fresh;
+    needsCheck = !fresh;
+    if (refused) {
+      needsCheck = true;
+      compare();
+      status.textContent = '原操作已确认未提交；当前输入保留，请重新检查并确认差异。';
+      return;
+    }
+    if (!fresh) {
+      status.textContent = '原操作已准确确认；当前状态未能读取，请重新检查。';
+      return;
+    }
+    const current = record.action === 'release-work' ?
+      fresh.authority.state === 'released' && fresh.authority.writer_epoch === result.writer_epoch &&
+        fresh.authority.revision === result.revision :
+      fresh.authority.state === 'active' && fresh.work?.operation_id === result.operation_id &&
+        fresh.work.writer_epoch === result.writer_epoch && fresh.work.revision === result.revision &&
+        fresh.work.content_digest === result.content_digest && fresh.current.fingerprint === result.base;
+    if (current) checkpoint = version(fresh);
+    compare();
+    status.textContent = current ? '原操作已准确确认；当前输入保留，编辑不会自动保存。' :
+      '原操作已准确确认，但服务器已有其他变化；请查看差异。';
+    if (current && record.action === 'publish-work') {
+      const source = fresh.public_source;
+      const native = fresh.current.snapshot.native;
+      const content = source?.version.content;
+      if (source?.current && canonical(source.operation) === canonical(result) && native.post_status === 'publish' &&
+          native.permalink === result.link && native.post_title === content.title &&
+          native.post_excerpt === content.excerpt && native.post_content === content.html &&
+          canonical(fresh.current.snapshot.terms) === canonical(content.terms)) {
+        const link = new URL(result.link);
+        if (!['http:', 'https:'].includes(link.protocol) || link.username || link.password) refuse('公开链接无法核实。');
+        element('public-link').href = link.href;
+        element('public-link').hidden = false;
+        status.textContent = saved() ? '已准确读回同一篇公开文章。' :
+          '原发布已准确读回；当前输入仍有未发布修改。';
+      } else {
+        status.textContent = '原发布操作已确认，但当前公开对应已变化；请核对。';
+      }
+    }
+  };
+  const execute = async (record, body, route, method) => {
+    pending = record;
+    localStorage.setItem(slot, JSON.stringify(record));
+    if (canonical(slotRead()) !== canonical(record)) refuse('操作记录未能安全保留，已阻止写入。');
+    original = { record, body, route, method };
+    try { await send(route, body, method); } catch {}
+    await recover(record);
+  };
+  const confirmationRequired = () => observed.comparison === 'changed' || checkpoint !== version(observed);
+  const confirmed = () => confirmation === canonical({ state: observed, content: input() });
+  const mutate = async (action) => {
+    if (!observed || needsCheck || journalUnavailable) refuse('请先检查当前文章。');
+    if (confirmationRequired() && !confirmed()) {
+      element('comparison').open = true;
+      refuse('服务器状态已有变化，请查看差异并明确确认。');
+    }
+    const content = input();
+    const before = version(observed);
+    const preview = qualification;
+    if (action === 'publish-work' && (!preview || !saved() ||
+        preview.preview.claims.expires_at * 1000 <= Date.now())) refuse('请先保存当前输入，并重新检查预览。');
+    const body = { schema: action === 'publish-work' ? 'np-qualified-publication-request-v1' : 'np-work-request-v1',
+      action, ...binding, operation_id: `ui-${[...crypto.getRandomValues(new Uint8Array(16))]
+        .map((byte) => byte.toString(16).padStart(2, '0')).join('')}`,
+      expected_epoch: observed.authority.writer_epoch, expected_revision: observed.authority.revision,
+      base: observed.current.fingerprint, content: ['release-work', 'publish-work'].includes(action) ? null : content };
+    if (body.content === null) body.expected_content_digest = observed.work.content_digest;
+    if (action === 'publish-work') body.preview_receipt = preview.preview.receipt;
+    invalidate();
+    const current = generation;
+    let prepared = body;
+    if (body.content !== null) {
+      const response = await send(`${path}/prepare`, { ...body, schema: 'np-work-prepare-request-v1' });
+      const digest = response.request?.expected_content_digest;
+      prepared = { ...body, expected_content_digest: digest };
+      if (response.schema !== 'np-work-preparation-v1' || response.write_authorized !== false ||
+          !/^np-content-v2:sha256:[a-f0-9]{64}$/.test(digest) ||
+          canonical(response.request) !== canonical(prepared) ||
+          response.request_hash !== await hash(canonical(prepared))) refuse('准备结果改变了原输入，已停止写入。');
+    }
+    const requestHash = await hash(canonical(prepared));
+    await locked(async () => {
+      pending = slotRead();
+      if (pending) refuse('请先核查原操作。');
+      if (current !== generation || before !== version(observed) || canonical(content) !== canonical(input()) ||
+          (preview && preview.preview.claims.expires_at * 1000 <= Date.now())) refuse('确认期间内容或版本已变化，请重新检查。');
+      const record = { schema: 'np-author-journal-v1', origin: location.origin, ...binding, action,
+        operation_id: body.operation_id, request_hash: requestHash };
+      const route = { 'adopt-work': 'adopt', 'save-work': 'work', 'reconcile-work': 'reconcile',
+        'release-work': 'release', 'publish-work': 'publish' }[action];
+      await execute(record, prepared, `${path}/${route}`, action === 'save-work' ? 'PUT' : 'POST');
+    });
+  };
+  element('author-check').addEventListener('click', () => run(async () => {
+    invalidate();
+    needsCheck = true;
+    observed = await state();
+    needsCheck = false;
+    if (checkpoint === undefined) fill(observed);
+    pending = slotRead();
+    compare();
+    status.textContent = pending ? '发现未确认操作，请先核查原结果。' :
+      '已检查当前文章；服务器内容只作对照，没有替换输入。';
+  }));
+  element('author-load').addEventListener('click', () => run(async () => {
+    const before = canonical(input());
+    const previous = version(observed);
+    invalidate();
+    const current = generation;
+    const fresh = await state();
+    if (current !== generation || previous !== version(fresh) || before !== canonical(input()) || !fresh.work) {
+      refuse('确认期间内容或服务器版本已变化，请重新比较。');
+    }
+    previousInput = { content: input(), names: termNames, checkpoint };
+    element('local-previous').textContent = describe(previousInput.content, previousInput.names);
+    element('local-recovery').hidden = false;
+    observed = fresh;
+    fill(fresh);
+    compare();
+    status.textContent = '已明确载入服务器工作稿；尚未保存或发布。';
+  }));
+  element('author-restore').addEventListener('click', () => {
+    if (!previousInput || busy) return;
+    fields.forEach((field, index) => { field.value = previousInput.content[['title', 'excerpt', 'markdown'][index]]; });
+    terms = previousInput.content.terms;
+    termNames = previousInput.names;
+    checkpoint = previousInput.checkpoint;
+    invalidate();
+    compare();
+    status.textContent = '已恢复刚才的页面输入，尚未保存；请核对服务器差异。';
+  });
+  element('author-confirm').addEventListener('change', () => {
+    confirmation = element('author-confirm').checked && observed ? canonical({ state: observed, content: input() }) : null;
+  });
+  fields.forEach((field) => field.addEventListener('input', () => {
+    invalidate();
+    compare();
+    status.textContent = '输入已变化，尚未保存；旧预览已失效。';
+  }));
+  element('author-save').addEventListener('click', () => run(() => mutate(observed?.authority.state !== 'active' ?
+    'adopt-work' : observed.comparison === 'changed' ? 'reconcile-work' : 'save-work')));
+  element('author-publish').addEventListener('click', () => run(() => mutate('publish-work')));
+  element('author-release').addEventListener('click', () => run(() => mutate('release-work')));
+  element('author-recover').addEventListener('click', () => run(() => locked(async () => {
+    pending = slotRead();
+    if (!pending) refuse('没有待核查的操作，请检查当前文章。');
+    await recover(pending);
+  })));
+  element('author-retry').addEventListener('click', () => run(() => locked(async () => {
+    pending = slotRead();
+    if (!pending || !original || original.record.request_hash !== pending.request_hash) refuse('没有可重试的原请求。');
+    try { await recover(pending); return; } catch { if (!missing) throw new Error('原结果尚无法核实。'); }
+    await execute(original.record, original.body, original.route, original.method);
+  })));
+  element('preview-check').addEventListener('click', () => run(async () => {
+    if (!observed || needsCheck || pending || !saved()) refuse('请先保存当前输入，再检查预览。');
+    const before = version(observed);
+    invalidate();
+    const current = generation;
+    const fresh = await state();
+    if (current !== generation || version(fresh) !== before || !saved()) refuse('内容或版本已变化，请重新检查。');
+    const request = { schema: 'np-preview-request-v1', ...binding, writer_epoch: fresh.authority.writer_epoch,
+      revision: fresh.work.revision, work_operation: fresh.work.operation_id,
+      base: fresh.current.fingerprint, content_digest: fresh.work.content_digest };
+    const result = await send(`${path}/preview`, request);
+    if (current !== generation) return;
+    const claims = result.preview?.claims;
+    if (result.schema !== 'np-http-preview-v1' || result.document_version !== 'np-preview-document-v1' ||
+        result.write_authorized !== false || result.preview?.write_authorized !== false ||
+        typeof result.document !== 'string' || result.document.length > 2097152 || !claims ||
+        Object.entries(request).some(([key, value]) => key !== 'schema' && claims[key] !== value) ||
+        typeof result.preview.receipt !== 'string' ||
+        !Number.isSafeInteger(claims.expires_at) || claims.expires_at * 1000 <= Date.now()) refuse('预览无法核实，请重新检查。');
+    qualification = result;
+    frame.setAttribute('sandbox', '');
+    element('preview-title').textContent = fresh.work.content.title;
+    element('preview-excerpt').textContent = fresh.work.content.excerpt;
+    frame.srcdoc = result.document;
+    frame.hidden = false;
+    status.textContent = '已核对当前工作稿；明确点击发布才会改变公开文章。';
+    expiry = setTimeout(() => {
+      if (current !== generation) return;
+      invalidate();
+      status.textContent = '预览已过期，请重新检查并预览。';
+    }, Math.min(claims.expires_at * 1000 - Date.now(), 300000));
+  }));
+  window.addEventListener('storage', (event) => {
+    if (event.key !== slot) return;
+    needsCheck = true;
+    invalidate();
+    try { pending = slotRead(); } catch {}
+    controls();
+    status.textContent = '另一标签页的操作状态已变化，请检查当前文章；输入未替换。';
+  });
+  window.addEventListener('beforeunload', (event) => {
+    if (observed && (pending || canonical(input()) !==
+        (observed.work ? canonical(contentInput(observed.work.content)) : initialInput))) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
+  run(async () => {
+    observed = await state();
+    fill(observed);
+    needsCheck = false;
+    pending = slotRead();
+    compare();
+    if (pending) await locked(() => recover(pending));
+    else status.textContent = observed.work ? '已载入选定文章的工作稿，编辑后请明确保存。' :
+      '此文章尚无共享原文；请提供并确认 Markdown，明确接入不会修改公开稿。';
   });
 })();

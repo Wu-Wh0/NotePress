@@ -82,7 +82,8 @@ if (($argv[1] ?? '') === 'preview-key-cas') {
     exit;
 }
 
-if (in_array($argv[1] ?? '', ['permissions', 'permissions-context', 'permission-meta-key', 'http-writer'], true) && getenv('NOTEPRESS_HTTP_ACTOR')) {
+if (in_array($argv[1] ?? '', ['permissions', 'permissions-context', 'permission-meta-key', 'http-writer',
+    'author-editor', 'author-refusal', 'author-editor-fixture'], true) && getenv('NOTEPRESS_HTTP_ACTOR')) {
     throw new \RuntimeException('TESTONLY permission cases require newly generated actors');
 }
 
@@ -201,6 +202,10 @@ if (($argv[1] ?? '') === 'http-preview') {
 }
 if (($argv[1] ?? '') === 'http-writer') {
     require __DIR__ . '/http-writer.php';
+    exit;
+}
+if (in_array($argv[1] ?? '', ['author-editor', 'author-refusal', 'author-editor-fixture'], true)) {
+    require __DIR__ . '/author-editor.php';
     exit;
 }
 if (in_array($argv[1] ?? '', ['permissions', 'permissions-context', 'permission-meta-key'], true)) {

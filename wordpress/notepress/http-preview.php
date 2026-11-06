@@ -136,7 +136,7 @@ function write_work($request) {
         if (($input['action'] ?? null) !== $action || ($input['schema'] ?? null) !== $schema) {
             throw new Failure('http_action', 422);
         }
-        return \NotePress\PairedWork\save_work($input);
+        return \NotePress\PairedWork\save_work($input, true);
     } catch (\Throwable $failure) {
         return \NotePress\Storage\error($failure);
     }
@@ -210,7 +210,7 @@ function page() {
     if (!$post || (string) $post_id !== $value || $post->post_type !== 'post' ||
         !in_array($post->post_status, ['draft', 'publish'], true) || $post->post_password !== '' ||
         (int) $post->post_author !== get_current_user_id() || !\NotePress\Guards\can_edit_post($post_id)) {
-        echo '<div class="wrap"><h1>NotePress 预览</h1><p>请从自己的文章列表选择“NotePress 预览”。</p></div>';
+        echo '<div class="wrap"><h1>NotePress 写作</h1><p>请从自己的文章列表选择“NotePress 写作”。</p></div>';
         return;
     }
     wp_enqueue_script('notepress-preview', plugins_url('preview-viewer.js', __FILE__), [],
@@ -219,11 +219,37 @@ function page() {
         'rest' => rest_url('notepress/v1/'), 'nonce' => wp_create_nonce('wp_rest'),
         'site' => \NotePress\site_binding()['id'], 'actor' => get_current_user_id(), 'post' => $post_id,
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';', 'before');
-    echo '<div class="wrap" id="notepress-preview"><h1>NotePress 预览</h1><h2 id="notepress-preview-title">' .
+    echo '<div class="wrap" id="notepress-preview"><h1>NotePress 写作</h1><h2 id="notepress-preview-title">' .
         esc_html($post->post_title) . '</h2><p id="notepress-preview-excerpt"></p>' .
-        '<p>检查并预览已保存的 Markdown 工作稿，不保存或发布文章。</p>' .
-        '<p><button type="button" class="button button-primary" id="notepress-preview-check">检查并预览</button></p>' .
-        '<p role="status" aria-live="polite" id="notepress-preview-status">尚未检查当前工作稿。</p>' .
+        '<p>编辑不会改变公开文章。保存工作稿后，检查并预览，再明确发布到原文章。</p>' .
+        '<fieldset id="notepress-editor" disabled><p><label for="notepress-author-title">标题</label>' .
+        '<input id="notepress-author-title" class="large-text" type="text"></p>' .
+        '<p><label for="notepress-author-excerpt">摘要</label>' .
+        '<textarea id="notepress-author-excerpt" class="large-text" rows="3"></textarea></p>' .
+        '<p><label for="notepress-author-markdown">Markdown 正文</label>' .
+        '<textarea id="notepress-author-markdown" class="large-text code" rows="20"></textarea></p>' .
+        '<p id="notepress-author-terms"></p></fieldset>' .
+        '<p><button type="button" class="button" id="notepress-author-check">检查变化</button> ' .
+        '<button type="button" class="button" id="notepress-author-load" disabled>使用服务器工作稿</button> ' .
+        '<button type="button" class="button button-primary" id="notepress-author-save" disabled>保存工作稿</button> ' .
+        '<button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button> ' .
+        '<button type="button" class="button button-primary" id="notepress-author-publish" disabled>发布到原文章</button></p>' .
+        '<details id="notepress-comparison"><summary>查看输入、服务器工作稿与公开稿</summary>' .
+        '<h3>当前输入</h3><pre id="notepress-comparison-local" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
+        '<h3>服务器工作稿</h3><pre id="notepress-comparison-work" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
+        '<h3>当前公开稿（原生 HTML，仅作文字对照）</h3>' .
+        '<pre id="notepress-comparison-native" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
+        '<p><label><input type="checkbox" id="notepress-author-confirm"> ' .
+        '我已核对以上差异，确认以当前输入保存；公开稿有变化时，明确对账并保留历史。</label></p></details>' .
+        '<details id="notepress-local-recovery" hidden><summary>刚才的页面输入（仅保留在此页）</summary>' .
+        '<pre id="notepress-local-previous" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
+        '<button type="button" class="button" id="notepress-author-restore">恢复刚才的页面输入</button></details>' .
+        '<p><button type="button" class="button" id="notepress-author-recover">核查未确认操作</button> ' .
+        '<button type="button" class="button" id="notepress-author-retry" disabled>重试原操作</button> ' .
+        '<a id="notepress-public-link" hidden>查看已核实的公开文章</a></p>' .
+        '<details><summary>解除管理</summary><p>保留服务器工作稿和历史，恢复原生编辑。未保存输入仍只在此页面。</p>' .
+        '<button type="button" class="button" id="notepress-author-release" disabled>解除当前管理</button></details>' .
+        '<p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
         '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe></div>';
 }
 
@@ -268,15 +294,15 @@ function register_hooks() {
         return $served;
     }, PHP_INT_MAX, 4);
     add_action('admin_menu', static function () {
-        add_posts_page('NotePress 预览', 'NotePress 预览', 'edit_posts', 'notepress-preview', __NAMESPACE__ . '\\page');
+        add_posts_page('NotePress 写作', 'NotePress 写作', 'edit_posts', 'notepress-preview', __NAMESPACE__ . '\\page');
     });
     add_filter('post_row_actions', static function ($actions, $post) {
         if ($post->post_type === 'post' && (int) $post->post_author === get_current_user_id() &&
             in_array($post->post_status, ['draft', 'publish'], true) && $post->post_password === '' &&
-            metadata_exists('post', $post->ID, '_notepress_owner') && \NotePress\Guards\can_edit_post($post->ID)) {
+            \NotePress\Guards\can_edit_post($post->ID)) {
             $actions['notepress-preview'] = '<a href="' .
                 esc_url(add_query_arg(['page' => 'notepress-preview', 'post' => $post->ID], admin_url('edit.php'))) .
-                '">NotePress 预览</a>';
+                '">NotePress 写作</a>';
         }
         return $actions;
     }, 10, 2);

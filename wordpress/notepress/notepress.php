@@ -103,6 +103,7 @@ function capabilities() {
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
             'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1',
+            'operation_refusal_result' => 'np-operation-refusal-v1',
             'publication_operation_result' => 'np-publication-result-v1',
             'reconciliation_operation_result' => 'np-reconciliation-result-v1',
             'preview_qualification' => 'np-preview-v1',

@@ -1421,21 +1421,82 @@ early CSP disables scripts, connections, extra assets, frames, objects, base
 changes and forms. Image redirect path matching remains subject to browser
 CSP rules; this is not universal network or filesystem isolation.
 
-The author enters the minimal WordPress admin preview page from their own
-managed article's row action. Only an explicit check-and-preview click reads
-the selected complete work and requests qualification. The shipped viewer
-uses text-only metadata and an iframe with an empty sandbox, rejects stale
-asynchronous responses, and clears the frame on failure or expiry. It never
-adopts, saves, uploads, publishes or consumes a ticket. No browser second
+The selected-post author page reuses this observation and preview API and the
+controlled writes above. Its comparison panels use text only; the iframe
+retains an empty sandbox and clears on changed input, checks, expiry or stale
+responses. Previewing never adopts, saves, uploads, publishes or consumes a
+ticket. Explicit Publish uses the displayed original receipt; no second
 publication approval is introduced.
 
-`work_read`, `preview` and `preview_receipt` describe these read-only API/admin
-preview capabilities. `save_work`, `import`, `publish` and `media_write` remain
-false. New version fields identify the work-state, HTTP-preview and derived
-document domains. Core authentication may update its own usage/session state;
-read-only protection here covers article/work/version/index/operation/ticket
-and media business state. This candidate still requires actual HTTP and
-browser acceptance; it is not complete P1, paired integration or HTTPS proof.
+`work_read`, `preview` and `preview_receipt` remain read-only observations.
+The controlled write features are described above; `import` and `media_write`
+remain false. Core authentication may update its own usage state; read-only
+protection covers article/work/version/index/operation/ticket and media
+business state. This is not complete P1, paired integration or HTTPS proof.
+
+### Selected-post author editing candidate
+
+The author selects their own existing ordinary draft/published post from its
+NotePress Writing row action. Opening reads only that object and loads accepted
+work, or current title/excerpt/terms with empty Markdown when unmanaged.
+Untrusted native HTML is never reversed into source. Title/excerpt/Markdown
+are editable; current selected category/tag settings are visibly retained.
+Subsequent Check Changes never replaces typed input. Explicit Use Server Work
+rechecks the compared server state and local input before replacing them; the
+old input remains available in this page's memory with its original checkpoint.
+Closing the page does not preserve unsaved text.
+
+Remote work changes and native divergence require explicit comparison
+confirmation bound to the exact observed state and input. Input/check/storage
+events invalidate it. Native divergence selects reconcile-work; ordinary saves
+do not renew the base. Preparation must preserve the complete original request,
+adding only its content digest and final schema. Publication requires unchanged
+input equal to accepted work and a currently displayed matching preview.
+Exact historical result recovery and fresh current-state readback are separate:
+an old success cannot qualify newer work or current publication.
+
+Before sending a mutation, the page stores an at-most-2048-character
+`np-author-journal-v1` record for the exact origin/site/actor/post. Its only
+fields are schema, origin, site, actor, post, action, operation_id and request_hash.
+It contains no Markdown, credential, nonce or preview receipt. The request hash
+uses the existing Snapshot canonical domain, including LF normalization,
+integer-string representation, sorted ASCII object keys and control escaping.
+Unsafe JavaScript identity integers refuse before reading another object.
+
+The bound HTTP writer can durably settle an admitted failed request as
+`np-operation-refusal-v1`. Exact fields are schema, outcome (`not-committed`),
+action, site, actor, post, operation_id, request_hash and reason (a bounded error
+code, never raw exception text). Discovery exposes `versions.operation_refusal_result`.
+Only a newly inserted, continuously locked original operation row is eligible.
+A savepoint precedes every target write; successful rollback to it and required
+cache cleanup precede committing the terminal result in the same unique row.
+Existing pending rows, completed results and binding conflicts cannot be
+converted. Exact retries remain refused even if the old base later returns.
+Internal callers retain their existing full-rollback contract unless they
+explicitly select this HTTP settlement policy.
+
+A failed rollback, disconnected database or unconfirmed COMMIT produces no
+client certificate. A committed refusal can still be recovered after a lost
+acknowledgement or later connection-close failure. The lookup validates its
+original row/site/actor/post/hash; neither HTTP 4xx nor a missing operation proves
+noncommit. A valid refusal clears only the identical journal under its Web Lock,
+preserves typed input and requires a new check and explicit intent. It never
+qualifies work or publication.
+
+Browser Web Locks exclusively cover this slot's journal changes and recovery.
+Missing capability/storage, a corrupt record or another tab's held lock refuses
+new writes. A storage notification invalidates old comparison/preview rather than
+replacing input. Server authority/version/unique-operation checks still serialize
+business writes; browser locks are not server CAS.
+
+An unread or unverified response retains the original record. Recovery reads only
+that operation/hash; absence remains unresolved and blocks replacement writes.
+After checking a missing result, an explicit retry can reuse only the exact
+original request still held in this page's memory, never reconstruct it from
+newer input. Reload retains metadata-only recovery, not the original body or
+receipt. Clearing a journal requires a validated original result and the same
+slot lock; inability to read current state cannot manufacture current success.
+New-post creation, taxonomy management and media import/upload are separate.
 
 ## Current permission authority for controlled writers
 
