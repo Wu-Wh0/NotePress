@@ -8,6 +8,48 @@ final class Failure extends \RuntimeException {}
 
 final class TransactionDatabase extends \wpdb {
     private bool $connection_attempted = false;
+    private bool $core_active = false;
+    private bool $core_failed = false;
+
+    public function core_write(callable $write) {
+        if ($this->core_active || $this->core_failed) {
+            throw new Failure('database_failed', 500);
+        }
+        $this->core_active = true;
+        try {
+            $result = $write();
+            if ($this->core_failed) {
+                throw new Failure('database_failed', 500);
+            }
+            return $result;
+        } finally {
+            $this->core_active = false;
+        }
+    }
+
+    public function query($query) {
+        if ($this->core_failed && $query !== 'ROLLBACK') {
+            throw new Failure('database_failed', 500);
+        }
+        try {
+            $result = parent::query($query);
+            if ($this->core_active && ($result === false || $this->core_failed)) {
+                throw new Failure('database_failed', 500);
+            }
+            return $result;
+        } catch (\Throwable $failure) {
+            if ($this->core_active) {
+                $this->core_failed = true;
+                try {
+                    parent::close();
+                } catch (\Throwable $close_failure) {
+                }
+                $this->dbh = null;
+                $this->ready = false;
+            }
+            throw $failure;
+        }
+    }
 
     public function db_connect($allow_bail = true) {
         if ($this->connection_attempted) {

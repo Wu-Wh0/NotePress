@@ -151,6 +151,10 @@ if (($argv[1] ?? '') === 'owner-epoch') {
     require __DIR__ . '/owner-epoch.php';
     exit;
 }
+if (($argv[1] ?? '') === 'publication') {
+    require __DIR__ . '/publication.php';
+    exit;
+}
 if (($argv[1] ?? '') === 'authority-gap') {
     $adopt = $request_for($post_id, 'gap-adopt');
     $adopted = save_work($adopt);

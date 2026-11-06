@@ -122,7 +122,7 @@ function request_hash($request) {
     if (!keys_equal($request, ['action', 'actor', 'base', 'content', 'expected_content_digest', 'expected_epoch',
             'expected_revision', 'operation_id', 'post', 'schema', 'site']) ||
         $request['schema'] !== 'np-work-request-v1' ||
-        !in_array($request['action'], ['adopt-work', 'save-work', 'release-work'], true) ||
+        !in_array($request['action'], ['adopt-work', 'save-work', 'release-work', 'publish-work'], true) ||
         !is_string($request['site']) || !preg_match('/^np-home-sha256:[a-f0-9]{64}$/D', $request['site']) ||
         !is_int($request['actor']) || $request['actor'] < 1 ||
         !is_int($request['post']) || $request['post'] < 1 ||
@@ -134,8 +134,8 @@ function request_hash($request) {
         !is_int($request['expected_revision']) || $request['expected_revision'] < 0 || $request['expected_revision'] === PHP_INT_MAX) {
         throw new Failure('invalid_request', 422);
     }
-    $release = $request['action'] === 'release-work';
-    if ($release) {
+    $retained = in_array($request['action'], ['release-work', 'publish-work'], true);
+    if ($retained) {
         if ($request['content'] !== null) {
             throw new Failure('invalid_request', 422);
         }
@@ -165,7 +165,7 @@ function request_hash($request) {
         }
     }
     $value = $request;
-    if (!$release) {
+    if (!$retained) {
         $value['content'] = (object) $value['content'];
         $value['content']->terms = (object) $value['content']->terms;
     }
@@ -375,6 +375,7 @@ function read_work($site, $post_id) {
         $article = row($wpdb->prepare("SELECT * FROM $table WHERE post_id=%d", $post_id));
         $work = current_work($site, $post_id, $article);
         $native = checked(\NotePress\Snapshot\read_native_state($site, $post_id));
+        $source = \NotePress\Publication\read_source($site, $post_id, $article, $native);
         if (row($wpdb->prepare("SELECT * FROM $table WHERE post_id=%d", $post_id)) !== $article ||
             encode(current_work($site, $post_id, $article)) !== encode($work)) {
             throw new Failure('work_unstable', 409);
@@ -386,7 +387,7 @@ function read_work($site, $post_id) {
                 'revision' => $article ? \NotePress\Snapshot\integer($article['revision']) : 0],
             'work' => $work, 'current' => $native,
             'comparison' => !$work ? 'baseline-required' : ($work['base'] === $native['fingerprint'] ? 'matches' : 'changed'),
-            'public_source' => null, 'write_authorized' => false,
+            'public_source' => $source, 'write_authorized' => false,
         ];
     } catch (ValidationFailure $failure) {
         return $failure->error;
@@ -408,6 +409,9 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
         throw new Failure('pending', 503);
     }
     $result = json_decode($entry['result_json'], true, 32, JSON_THROW_ON_ERROR);
+    if (($result['schema'] ?? null) === 'np-publication-result-v1') {
+        return \NotePress\Publication\validate_result($result, $site, $post_id, $operation_id, $request_hash);
+    }
     if (($result['schema'] ?? null) === 'np-owner-result-v1') {
         if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'operation_id', 'post',
                 'request_hash', 'revision', 'schema', 'site', 'state', 'work_epoch', 'work_operation', 'writer_epoch']) ||
@@ -508,6 +512,7 @@ function save_work($request) {
     $transaction = false;
     $commit_attempted = false;
     $cache_ids = [];
+    $core_attempted = false;
     $result = null;
     try {
         $request_hash = request_hash($request);
@@ -552,6 +557,7 @@ function save_work($request) {
             $existing = current_work($request['site'], $post_id, $article);
             $active = $article && $article['state'] === 'active';
             $release = $request['action'] === 'release-work';
+            $publish = $request['action'] === 'publish-work';
             if (($active && $request['action'] === 'adopt-work') || (!$active && $request['action'] !== 'adopt-work')) {
                 throw new Failure('adoption_required', 409);
             }
@@ -565,12 +571,17 @@ function save_work($request) {
                 throw new Failure('legacy_work_requires_reconciliation', 409);
             }
             $native = checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id));
+            \NotePress\Publication\read_source($request['site'], $post_id, $article, $native);
+            $content_input = $publish ? \NotePress\Publication\input($existing['content']) : $request['content'];
+            if ($publish && $existing['content_digest'] !== $request['expected_content_digest']) {
+                throw new Failure('content_conflict', 409);
+            }
             $prepared = $release ? ['content' => $existing['content'], 'content_digest' => $existing['content_digest']] :
-                checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
+                checked(\NotePress\Content\prepare($request['site'], $post_id, $content_input));
             lock_resources($post_id, $native['snapshot'], $prepared['content']);
             $fresh_native = checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id));
             $fresh_content = $release ? ['content' => $existing['content'], 'content_digest' => $existing['content_digest']] :
-                checked(\NotePress\Content\prepare($request['site'], $post_id, $request['content']));
+                checked(\NotePress\Content\prepare($request['site'], $post_id, $content_input));
             if (encode($native) !== encode($fresh_native) || encode($prepared) !== encode($fresh_content)) {
                 throw new Failure('content_unstable', 409);
             }
@@ -599,12 +610,17 @@ function save_work($request) {
                     'revision' => $existing['revision'], 'base' => $request['base'], 'content_digest' => $existing['content_digest'],
                 ];
             } else {
+                if ($publish) {
+                    \NotePress\Publication\require_native_context();
+                    $core_attempted = true;
+                    $native = \NotePress\Publication\update_native($request['site'], $post_id, $prepared['content'], $native);
+                }
                 $revision = $active ? $request['expected_revision'] + 1 : 1;
                 sql($wpdb->prepare(
                     "INSERT INTO {$tables['versions']} (actor_id,operation_id,site_binding,post_id,writer_epoch,
                     revision,native_base,content_digest,native_json,content_json) VALUES (%d,%s,%s,%d,%d,%d,%s,%s,%s,%s)",
                     $request['actor'], $request['operation_id'], $request['site'], $post_id, $epoch, $revision,
-                    $request['base'], $prepared['content_digest'], encode($native['snapshot']), encode($prepared['content'])
+                    $native['fingerprint'], $prepared['content_digest'], encode($native['snapshot']), encode($prepared['content'])
                 ));
                 $work = version($request['site'], $post_id, $request['actor'], $request['operation_id']);
                 $index = references($request['site'], $post_id, $epoch, $work);
@@ -642,8 +658,14 @@ function save_work($request) {
                     'schema' => 'np-work-result-v1', 'action' => $request['action'], 'site' => $request['site'],
                     'actor' => $request['actor'], 'post' => $post_id, 'operation_id' => $request['operation_id'],
                     'request_hash' => $request_hash, 'writer_epoch' => $epoch, 'revision' => $revision,
-                    'base' => $request['base'], 'content_digest' => $prepared['content_digest'],
+                    'base' => $native['fingerprint'], 'content_digest' => $prepared['content_digest'],
                 ];
+                if ($publish) {
+                    $result['schema'] = 'np-publication-result-v1';
+                    $result += ['input_base' => $existing['base'], 'input_operation' => $existing['operation_id'],
+                        'render_version' => $prepared['content']->render_version, 'status' => 'publish',
+                        'link' => $native['snapshot']->native->permalink];
+                }
             }
             if (encode(checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id))) !== encode($native)) {
                 throw new Failure('write_readback_failed', 500);
@@ -655,11 +677,28 @@ function save_work($request) {
             if (operation_result($recorded, $request['site'], $post_id, $request['operation_id'], $request_hash) !== $result) {
                 throw new Failure('write_readback_failed', 500);
             }
+            if ($publish) {
+                \NotePress\Publication\store_pointer($post_id, $result);
+                $source = \NotePress\Publication\read_source($request['site'], $post_id,
+                    row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d", $post_id)), $native);
+                if (!$source || !$source['current'] || $source['operation'] !== $result) {
+                    throw new Failure('write_readback_failed', 500);
+                }
+            }
             $commit_attempted = true;
             sql('COMMIT');
             $transaction = false;
             if (read_operation($request['site'], $post_id, $request['operation_id'], $request_hash) !== $result) {
                 throw new Failure('pending', 503);
+            }
+            if ($publish) {
+                $current = read_work($request['site'], $post_id);
+                if (is_wp_error($current) || !$current['public_source'] || !$current['public_source']['current'] ||
+                    $current['public_source']['operation'] !== $result) {
+                    $result = new \WP_Error('notepress_publication_current_changed',
+                        'Publication committed; current state needs reconciliation. Do not replay.',
+                        ['status' => 409, 'outcome' => 'committed', 'operation' => $result]);
+                }
             }
         }
     } catch (\Throwable $failure) {
@@ -679,6 +718,9 @@ function save_work($request) {
     } finally {
         $wpdb = $original;
         $cleanup_ok = \NotePress\Storage\clear_caches($cache_ids);
+        if ($core_attempted && !\NotePress\Publication\clear_cache()) {
+            $cleanup_ok = false;
+        }
         try {
             if ($scoped && $scoped->ready && !$scoped->close()) {
                 $cleanup_ok = false;
