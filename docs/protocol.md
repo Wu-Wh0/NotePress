@@ -151,11 +151,12 @@ their implementations and acceptance pass. The separate existing-blog
 dual-store migration still requires unique responsibility, preserved protection
 and a verified cutover; this contract does not relax that migration boundary.
 
-## Selected-article reconciliation contract (not implemented)
+## Selected-article reconciliation contract (external workflow not implemented)
 
 The change check above is an observation, not a reconciliation service. This
-section defines the next implementation boundary; it adds no route, source
-schema, persistent checkpoint or capability. Work/import/trusted-source/preview
+section defines the external workflow boundary; the internal operation below
+implements only explicit server-side work alignment. It adds no route or
+local checkpoint. Work/import/trusted-source/preview
 and all writer features remain unavailable until their own gates pass.
 
 Reconciliation operates on one explicitly selected article and its actual
@@ -306,8 +307,8 @@ preview qualification or publication.
 ## Exact complete-work operation recovery
 
 `GET /notepress/v1/posts/{id}/operations/{operation_id}?request_hash={hash}`
-returns the exact stored `np-work-result-v1`, `np-owner-result-v1` or
-`np-publication-result-v1`, after the internal PairedWork
+returns the exact stored `np-work-result-v1`, `np-owner-result-v1`,
+`np-publication-result-v1` or `np-reconciliation-result-v1`, after the internal PairedWork
 reader validates its original request hash, site/actor/post/operation binding,
 complete result schema and immutable version. It does not return the content
 manifest, source, preview receipt or current work state. Discovery advertises
@@ -485,7 +486,8 @@ The installed candidate contains an internal `PairedWork` service. No REST route
 admin writer or advertised write capability calls it. `adopt-work` is an explicit
 initial or explicit re-adoption intent; `save-work` requires active complete work
 and its current epoch and revision. `release-work` explicitly releases active
-ownership as described below. None changes native public fields or creates public Markdown
+ownership; `reconcile-work` explicitly accepts a changed native base for selected
+complete work, as described below. None of these actions changes native public fields or creates public Markdown
 provenance. Installation creates empty private tables, without adopting posts.
 
 The `np-work-request-v1` object has exactly `schema`, `action`, `site`, `actor`,
@@ -497,7 +499,7 @@ require `content=null`.
 Integers are PHP integers in this internal call.
 `expected_content_digest` pins the previously prepared `np-content-v2` manifest,
 including work-only media/term state, and must match the fresh locked preparation
-for adoption/saving, or the retained immutable work digest for release.
+for adoption/saving/reconciliation, or the retained immutable work digest for release/publication.
 The original request digest is SHA-256 of the existing canonical serialization
 of this object, including nested content and taxonomy objects and its existing
 LF normalization. It binds the original request under those canonical rules;
@@ -560,6 +562,50 @@ operation lookup; it is never reported as rollback or a reason to create a
 replacement. Runtime validation must distinguish this internal persistence
 slice from publication/source association, media mutation guards, external
 HTTP/HTTPS writers, preview, enable/disable and paired UI acceptance.
+
+### Internal explicit complete-work reconciliation
+
+Internal `PairedWork\save_work` accepts `reconcile-work` in
+`np-work-request-v1`. It requires complete explicitly selected content, the
+current actor/site/post, active authority/epoch and retained revision, a fresh
+complete native `base`, and the newly prepared `expected_content_digest`.
+The retained epoch/revision identifies the unique immutable input version.
+The requested base must equal the locked fresh observation and differ from
+that input's base; otherwise refuse with `base_conflict` or
+`reconciliation_not_required`. Normal save/publication still refuses an old
+work base. A separate deliberate action is required; no caller automatically
+retries a failed save as reconciliation.
+
+The existing controlled transaction creates one immutable complete revision
+and its accepted native base, advances only current work and the verified
+public/work reference union, and records the exact result. Public post fields,
+core revisions, public source pointer, media and terms are unchanged. Old work,
+publication versions and operation records remain intact. This is neither
+HTML reverse conversion nor adoption/backfill of another store or legacy
+text-only work.
+
+`np-reconciliation-result-v1` contains exactly the work result fields
+`schema,action,site,actor,post,operation_id,request_hash,writer_epoch,revision,base,content_digest`
+plus `input_operation,input_base`. The action is `reconcile-work`; the result
+links the prior and new immutable versions under the same site/actor/post/epoch,
+adjacent revision and different native bases. Recovery strictly checks the
+original digest against the completed unique operation and result, then both
+version bindings. It does not reconstruct an alternative original request
+from normalized content or reordered term IDs. The old `np-work-result-v1`
+schema and its action enum remain unchanged. Discovery separately declares
+`versions.reconciliation_operation_result=np-reconciliation-result-v1`.
+
+Historical replay returns the original event without moving pointers. A fresh
+post-commit read must still find this current work operation and matching native
+state. Otherwise return `notepress_reconciliation_current_changed`, with
+`outcome=committed` and the exact original operation; preserve history and do
+not replay. Later preview or publication requires another fresh check.
+
+No external reconciliation/source/work/writer route or true capability is
+enabled. The author UI still must display the selected complete differences
+and bind confirmation, local state and unresolved journals. This internal
+operation alone is not that author workflow, a preview receipt, HTTPS/nonce or
+lifecycle acceptance.
 
 ### Internal same-post publication and source
 
