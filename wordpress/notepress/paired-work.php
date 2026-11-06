@@ -580,7 +580,9 @@ function save_work($request) {
         \NotePress\Storage\require_operation_request($entry, $request_hash);
         $post_id = $request['post'];
         $cache_ids[] = $post_id;
-        authorize($request['site'], row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d FOR UPDATE", $post_id)));
+        $post = row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d FOR UPDATE", $post_id));
+        $permissions = \NotePress\Storage\require_current_permissions();
+        authorize($request['site'], $post);
         if ($entry['state'] === 'complete') {
             $result = operation_result($entry, $request['site'], $post_id, $request['operation_id'], $request_hash);
             sql('ROLLBACK');
@@ -734,6 +736,14 @@ function save_work($request) {
                     row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d", $post_id)), $native);
                 if (!$source || !$source['current'] || $source['operation'] !== $result) {
                     throw new Failure('write_readback_failed', 500);
+                }
+            }
+            \NotePress\Storage\require_current_permissions($permissions);
+            authorize($request['site'], row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id)));
+            if ($publish) {
+                \NotePress\Publication\require_native_context();
+                if (!current_user_can('publish_post', $post_id)) {
+                    throw new Failure('publication_forbidden', 403);
                 }
             }
             if ($qualification) {
