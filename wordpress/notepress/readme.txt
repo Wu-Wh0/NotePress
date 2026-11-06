@@ -19,9 +19,13 @@ Use only a separate test site until the paired product is accepted.
 
 Internal preview qualifications bind filtered HTML, formulas, verified image URLs,
 the selected accepted work version and current native state to a short-lived
-receipt. This is not an external preview/publish entry point or a consumed
-publication authorization; restricted viewer and transactional consumption
-acceptance remain.
+receipt. The preview response alone is not a consumed publication authorization;
+restricted viewer and qualified external publication acceptance remain.
+
+The internal qualified publisher now consumes preview ticket identity in the
+same transaction as the real same-post publication and exact result. Historical
+recovery remains available after receipt expiry or key rotation. No external
+publisher or restricted viewer is enabled by this development slice.
 
 == Authentication ==
 Uses WordPress core cookie sessions with REST nonces, or core application passwords

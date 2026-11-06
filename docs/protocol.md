@@ -1279,3 +1279,49 @@ writer transaction and atomically consume the ticket identity bound to the
 original publication operation/request. Accurate completed-operation recovery
 must survive later receipt expiry or key rotation. Existing internal publication
 tests are not a qualified external publication entry point.
+
+## Internal qualified publication and atomic preview consumption
+
+`np-qualified-publication-request-v1` has the exact existing work-request
+fields plus `preview_receipt`. Only `publish-work` with `content=null` is
+valid. Its original request hash includes the original receipt bytes; an
+accepted operation cannot replace its receipt. Existing internal
+`np-work-request-v1` publication and its historical result retain their meaning.
+Neither request is exposed as an external writer by this slice.
+
+The dedicated InnoDB `notepress_preview_tickets` ledger has a global unique
+ticket identity and a unique `(actor_id,operation_id)` binding, retaining
+site/post/actor/operation/request hash and exact receipt. New publication uses
+the existing no-reconnect transaction, operation/parent/authority/resource
+locking and complete-state checks. On that same connection it locks the private
+signing-key option row before reading and freshly verifying the receipt,
+holding the lock until transaction completion. Concurrent rotation waits for
+that row; no pre-wait key or qualification is reused. The options unique index
+and both table engines are checked.
+
+Consumption precedes the target core write and is committed atomically with
+the article, immutable output version, references, source pointer and operation
+result. A used ticket refuses another operation, including another signed
+representation. Failure rolls all SQL participants back; no separate committed
+reservation exists. Immediately before passing `COMMIT` to the database helper,
+the application checks expiry and current publication permission again. This
+does not guarantee that the database's actual commit instant precedes expiry.
+Existing supported-core/cache and late-native-change limits continue to apply.
+
+`np-qualified-publication-result-v1` adds `preview_ticket` and
+`preview_receipt_hash` to the publication result. Exact recovery validates the
+committed operation, ticket record, strict original receipt encoding/claims,
+immutable input/output correspondence and reconstructed original request hash.
+It does not authenticate a new write using a historical decoder. Later expiry,
+key rotation or native divergence never turn an accepted historical result
+into an uncommitted operation. Old receipts and ticket records are retained;
+there is no automatic cleanup.
+
+Postcommit current-state divergence remains a committed result requiring
+reconciliation. Unknown confirmation requires the original operation/hash
+lookup, preserving the journal rather than substituting a new operation or
+receipt. Source readers recognize qualified historical publication while
+keeping current source qualification separate. This remains an internal
+service: external publication routes, actual restricted display and author
+intent/UI, HTTPS/nonce, complete lifecycle and paired installation acceptance
+are still required.
