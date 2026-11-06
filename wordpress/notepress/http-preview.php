@@ -18,11 +18,13 @@ const ROUTES = [
     'reconcile' => ['POST' => 'write_work'],
     'release' => ['POST' => 'write_work'],
     'publish' => ['POST' => 'write_work'],
+    'media' => ['POST' => 'upload_media'],
+    'media-abandon' => ['POST' => 'abandon_media'],
 ];
 
 function selected_route($route) {
     return is_string($route) &&
-        preg_match('~\A/notepress/v1/(?:posts/?|posts/[1-9][0-9]*/(?:work|preview|prepare|adopt|reconcile|release|publish)/?|operations/[A-Za-z0-9._:-]{1,64}/?)\z~i', $route);
+        preg_match('~\A/notepress/v1/(?:posts/?|posts/[1-9][0-9]*/(?:work|preview|prepare|adopt|reconcile|release|publish|media|media-abandon)/?|posts/[1-9][0-9]*/operations/[A-Za-z0-9._:-]{1,64}/?|operations/[A-Za-z0-9._:-]{1,64}/?)\z~i', $route);
 }
 
 function no_store() {
@@ -104,6 +106,22 @@ function work_input($request) {
         throw new Failure('binding_forbidden', 403);
     }
     return $input;
+}
+
+function upload_media($request) {
+    try {
+        return \NotePress\MediaUpload\execute(work_input($request));
+    } catch (\Throwable $failure) {
+        return \NotePress\Storage\error($failure);
+    }
+}
+
+function abandon_media($request) {
+    try {
+        return \NotePress\MediaUpload\execute(work_input($request), true);
+    } catch (\Throwable $failure) {
+        return \NotePress\Storage\error($failure);
+    }
 }
 
 function prepare_work($request) {
@@ -310,7 +328,7 @@ function register_hooks() {
         $operation = basename($request->get_route());
         $large = ($request->get_method() === 'PUT' && $operation === 'work') ||
             ($request->get_method() === 'POST' && in_array($operation, ['prepare', 'adopt', 'reconcile'], true));
-        $limit = $large ? 2097152 : ($operation === 'publish' ? 16384 : 8192);
+        $limit = $large ? 2097152 : ($operation === 'media' ? 7000000 : ($operation === 'publish' ? 16384 : 8192));
         if (selected_route($request->get_route()) && strlen($request->get_body()) > $limit) {
             return new \WP_Error('notepress_http_limit', 'Request exceeds the operation input limit.', ['status' => 413]);
         }

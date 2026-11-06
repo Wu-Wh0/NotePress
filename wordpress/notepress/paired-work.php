@@ -421,6 +421,11 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
         throw new Failure('pending', 503);
     }
     $result = json_decode($entry['result_json'], true, 32, JSON_THROW_ON_ERROR);
+    if (in_array($result['schema'] ?? null, ['np-media-upload-result-v1', 'np-media-abandoned-result-v1'], true)) {
+        return \NotePress\MediaUpload\validate_result(
+            json_decode($entry['result_json'], false, 32, JSON_THROW_ON_ERROR),
+            $site, $post_id, $operation_id, $request_hash);
+    }
     if (($result['schema'] ?? null) === 'np-operation-refusal-v1') {
         if (!keys_equal($result, ['action', 'actor', 'operation_id', 'outcome', 'post', 'reason',
                 'request_hash', 'schema', 'site']) ||
