@@ -1,7 +1,7 @@
-# NotePress paired protocol: first read-only candidate
+# NotePress paired protocol: controlled development candidate
 
 This slice exposes `notepress/v1` through WordPress core REST. It is not the full
-paired protocol. Discovery returns `1-readonly-candidate` and `paired-read-only`;
+paired product. Discovery returns `1-controlled-candidate` and `paired-controlled`;
 clients must require the capabilities for every intended operation and must never
 fall back to legacy body writes when paired features are unavailable.
 
@@ -14,7 +14,7 @@ Only ordinary `post` objects in `draft` or `publish` without a password are in s
 
 | GET route | Response |
 | --- | --- |
-| `/capabilities` | Actor ID, site binding, candidate protocol/plugin versions and explicit feature flags; all write/preview/import/trusted-Markdown features are false |
+| `/capabilities` | Actor ID, site binding, candidate versions and explicit flags; selected complete-work preparation/writing and qualified publication are available; import/media writes and the basic reader's trusted Markdown remain unavailable |
 | `/posts?page=1&per_page=20` | Only the current user's editable article metadata, stable ID ascending order, pagination and totals; page >= 1 and per_page 1–100 |
 | `/posts/{id}` | Site/actor, stored native `public` data and explicit unavailable work/source/version fields; other owners return 403, unsupported/missing objects 404 |
 | `/posts/{id}/changes?base=<fingerprint>` | Fresh accepted Snapshot and optional baseline comparison for one selected article; read-only observation, never write authorization |
@@ -38,14 +38,16 @@ underlying core edit capabilities, even when native editing is blocked.
 The basic article reader's fingerprint/content/render versions, public fingerprint,
 revision/public base and preview receipt remain null/unavailable. The separate
 change checker below exposes the existing accepted Snapshot, not a partial hash.
-There are no create, save, adopt, import, preview, publish or media
-routes. Installation does not claim articles, save secrets or modify their data.
-Activation creates an empty InnoDB operations table for the internal service.
+These basic read routes do not save, adopt, import, preview or publish; the
+controlled work and qualified-publication routes are specified below.
+There are no create, import or media-upload routes. Installation does not claim
+articles or modify their content. Activation creates empty private tables and
+initializes or rotates the private preview signing key.
 Core authentication errors retain core behavior, including invalid session nonces.
 
-Later slices must implement the complete public/work snapshot and version schema,
-explicit adoption, transaction/operation recovery, permissions and locked rechecks,
-trusted-source rendering and expiring preview eligibility before enabling writes.
+The complete-work service, transaction/recovery, permission authority, source
+correspondence and preview eligibility below are reused by the controlled routes.
+Author editing/publishing UI, lifecycle and paired integration remain separate.
 The first rendering candidate uses dollar-delimited math with code isolation,
 escaped dollars and currency text preserved; the common syntax and resource
 budgets require cross-end verification before capability advertisement.
@@ -59,7 +61,8 @@ Discovery advertises `features.check_post_changes=true`,
 `versions.change_check=np-change-check-v1` and
 `versions.change_check_fingerprint=np-public-v1`. These version keys apply only
 to this route; the basic reader's versions and unavailable fields do not change.
-All work/import/trusted-source/preview/publish/media-write features remain false.
+This change-check route grants no work or publication authority; other route
+capabilities must be negotiated independently.
 
 `GET /notepress/v1/posts/{id}/changes` reuses the paired reader's authentication,
 current author and underlying core edit capabilities, including its narrowly
@@ -314,8 +317,8 @@ complete result schema and immutable version. It does not return the content
 manifest, source, preview receipt or current work state. Discovery advertises
 `features.operation_read=true` and
 `versions.operation_result=np-work-result-v1` and the separately declared
-`versions.owner_operation_result=np-owner-result-v1`; other external work/write gates
-remain false.
+`versions.owner_operation_result=np-owner-result-v1`; this observation does not
+renew any current work or publication intent.
 
 The query must contain the original 64 lowercase hexadecimal SHA256
 `request_hash`, calculated from the canonical `np-work-request-v1` as described
@@ -482,8 +485,8 @@ HTTP/HTTPS, source correspondence, lifecycle and paired UI remain separate gates
 
 ## Internal complete-work persistence candidate
 
-The installed candidate contains an internal `PairedWork` service. No REST route,
-admin writer or advertised write capability calls it. `adopt-work` is an explicit
+The installed candidate contains the `PairedWork` service used by the controlled
+HTTP routes below. `adopt-work` is an explicit
 initial or explicit re-adoption intent; `save-work` requires active complete work
 and its current epoch and revision. `release-work` explicitly releases active
 ownership; `reconcile-work` explicitly accepts a changed native base for selected
@@ -601,8 +604,8 @@ state. Otherwise return `notepress_reconciliation_current_changed`, with
 `outcome=committed` and the exact original operation; preserve history and do
 not replay. Later preview or publication requires another fresh check.
 
-No external reconciliation/source/work/writer route or true capability is
-enabled. The author UI still must display the selected complete differences
+The controlled HTTP reconciliation route below delegates this service.
+The author UI still must display the selected complete differences
 and bind confirmation, local state and unresolved journals. This internal
 operation alone is not that author workflow, a preview receipt, HTTPS/nonce or
 lifecycle acceptance.
@@ -615,7 +618,8 @@ epoch and complete-content digest, an unchanged accepted native base and current
 publish permissions. It re-prepares that work, checks the same manifest and
 resources after locks, and calls actual core `wp_update_post` for the same ID.
 It does not accept replacement Markdown or implicitly rebase a divergent work.
-There is no external publication route, preview credential or author UI yet.
+This unqualified executor has no HTTP entry; only the qualified route below is
+exposed. An author editing/publishing UI remains to be implemented.
 
 The native article preflight consumes a one-use, exact actor/object/payload
 allowance and preserves another filter's veto. The allowance is gone before
@@ -656,8 +660,8 @@ checks content/render/native/site/article/actor/epoch/revision identity and
 reconstructs the original request digest. A pointer to a work-save result or
 an arbitrary valid-looking hash cannot establish publication provenance.
 Exact historical recovery does not require old media to remain currently usable.
-Discovery adds `versions.publication_operation_result=np-publication-result-v1`;
-all external writer/source/preview capabilities remain false.
+Discovery declares `versions.publication_operation_result=np-publication-result-v1`;
+only the qualified HTTP route may initiate external publication.
 
 Internal `read_work.public_source`, when present, has `schema=np-public-source-v1`,
 the exact `operation`, its immutable `version` and boolean `current`. It qualifies
@@ -1279,6 +1283,67 @@ writer transaction and atomically consume the ticket identity bound to the
 original publication operation/request. Accurate completed-operation recovery
 must survive later receipt expiry or key rotation. Existing internal publication
 tests are not a qualified external publication entry point.
+
+## Controlled selected-post HTTP writes
+
+Discovery uses `1-controlled-candidate` / `paired-controlled`. It advertises
+`prepare_work`, `adopt_work`, `save_work`, `reconcile_work`, `release_work` and
+qualified `publish`; `import` and `media_write` remain false. This is an API
+development candidate, not a complete author editing/publishing UI or paired
+product. Basic article observations retain their read-only response semantics.
+
+These routes reuse the direct core-authentication, local-or-HTTPS, primary REST
+request, physical method, canonical route, header nonce and no-store rules of
+the work/preview HTTP section. They reject query overrides, form data and files.
+The raw request is bounded before JSON parsing: 2 MiB for prepare/adopt/reconcile
+POST and work PUT, 16 KiB for publication, and 8192 bytes for other selected
+operations. Existing complete-text and manifest limits still apply.
+
+| Method and selected-post suffix | Exact action/schema |
+| --- | --- |
+| `POST /prepare` | `np-work-prepare-request-v1`; adopt-work, save-work or reconcile-work only |
+| `POST /adopt` | `adopt-work` / `np-work-request-v1` |
+| `PUT /work` | `save-work` / `np-work-request-v1` |
+| `POST /reconcile` | `reconcile-work` / `np-work-request-v1` |
+| `POST /release` | `release-work` / `np-work-request-v1`, content=null |
+| `POST /publish` | `publish-work` / `np-qualified-publication-request-v1`, content=null and original preview receipt |
+
+Preparation has exactly the work request's fields except
+`expected_content_digest`, with its own schema value. The caller supplies and
+retains site, actor, selected post, operation ID, action, current observed
+epoch/revision/native base and the full chosen content. The route checks that
+state and action, prepares complete content twice and compares fresh work/native
+observations before returning `np-work-preparation-v1`: `request`,
+`request_hash` and `write_authorized=false`. `request` changes only schema to
+`np-work-request-v1` and adds the freshly computed complete-content digest;
+all original intent fields are preserved. The hash uses the existing canonical
+request rules, including LF normalization. Preparation has no business writes,
+does not refresh an old base, and grants no transaction or publication permission.
+It provides the PHP-rendered content/media binding a new Markdown client cannot
+infer from a saved-work observation alone.
+
+Writing callbacks check JSON, fixed action/schema and actual site/actor/route
+binding, then pass the complete original request directly to `PairedWork`.
+They do not run a new current-state preparation first or substitute a newer
+intent. Thus the same completed request can return its exact historical result
+after later work changes without rewinding the pointer. A changed payload under
+the same operation ID refuses. Current transaction permission authority, owner
+epoch/revision/base/content/resource checks, serialization, qualification
+consumption and accurate readback remain mandatory in the shared service.
+
+Unqualified internal publication is never callable through HTTP. Qualified
+publication requires the exact accepted saved version and original valid receipt,
+then consumes its ticket atomically with the same-ID native update and exact
+operation result. Observation or a previous successful result cannot renew it.
+Responses use the existing exact work/owner/reconciliation/qualified-publication
+result schemas. Errors or lost responses do not prove rollback; retain the
+original journal, operation ID and request hash and use the existing result route.
+Do not prepare a replacement operation, blindly resend or create another post.
+
+New-post creation, image upload, author editing/difference-confirmation UI,
+HTTPS, full lifecycle, paired-client integration and blog migration acceptance
+remain separate. Existing bounded native guards and the accepted A limitations
+are unchanged; these routes do not introduce universal native/file CAS.
 
 ## Internal qualified publication and atomic preview consumption
 

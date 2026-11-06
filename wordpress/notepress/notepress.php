@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: NotePress
- * Description: Read-only discovery for the NotePress paired-plugin development candidate.
+ * Description: Controlled writing for the NotePress paired-plugin development candidate.
  * Version: 0.2.0
  * Requires at least: 7.1.4
  * Requires PHP: 8.3
@@ -88,7 +88,7 @@ function metadata($post) {
 
 function capabilities() {
     return [
-        'protocol' => ['version' => '1-readonly-candidate', 'mode' => 'paired-read-only'],
+        'protocol' => ['version' => '1-controlled-candidate', 'mode' => 'paired-controlled'],
         'plugin_version' => '0.2.0',
         'tested_baseline' => ['wordpress' => '7.1.4', 'php' => '8.3.36'],
         'site' => site_binding(),
@@ -96,8 +96,9 @@ function capabilities() {
         'features' => [
             'list_posts' => true, 'read_post' => true, 'check_post_changes' => true, 'operation_read' => true,
             'trusted_markdown' => false,
-            'work_read' => true, 'save_work' => false, 'import' => false,
-            'preview' => true, 'preview_receipt' => true, 'publish' => false, 'media_write' => false,
+            'work_read' => true, 'prepare_work' => true, 'adopt_work' => true, 'save_work' => true,
+            'reconcile_work' => true, 'release_work' => true, 'import' => false,
+            'preview' => true, 'preview_receipt' => true, 'publish' => true, 'media_write' => false,
         ],
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
@@ -105,7 +106,8 @@ function capabilities() {
             'publication_operation_result' => 'np-publication-result-v1',
             'reconciliation_operation_result' => 'np-reconciliation-result-v1',
             'preview_qualification' => 'np-preview-v1',
-            'work_state' => 'np-work-state-v1', 'http_preview' => 'np-http-preview-v1',
+            'work_state' => 'np-work-state-v1', 'work_preparation' => 'np-work-preparation-v1',
+            'work_preparation_request' => 'np-work-prepare-request-v1', 'http_preview' => 'np-http-preview-v1',
             'preview_document' => 'np-preview-document-v1',
             'qualified_publication_operation_result' => 'np-qualified-publication-result-v1'],
         'internal_renderer' => Render\availability(),

@@ -90,7 +90,7 @@ $checks = [];
 $capabilities = rest_do_request(new \WP_REST_Request('GET', '/notepress/v1/capabilities'))->get_data();
 verify($capabilities['features']['operation_read'] === true &&
     $capabilities['versions']['operation_result'] === 'np-work-result-v1', 'operation_discovery');
-foreach (['trusted_markdown', 'save_work', 'import', 'publish', 'media_write'] as $feature) {
+foreach (['trusted_markdown', 'import', 'media_write'] as $feature) {
     verify($capabilities['features'][$feature] === false, 'closed_gate_' . $feature);
 }
 $exact($observe($post_id, $request['operation_id'], ['request_hash' => $hash]));

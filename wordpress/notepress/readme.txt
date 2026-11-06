@@ -5,7 +5,7 @@ Stable tag: 0.2.0
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
-Private development candidate: read-only paired-plugin discovery.
+Private development candidate: controlled paired-plugin HTTP operations.
 This is not the paired publishing product or a new public release.
 Verified environment baseline: WordPress 7.1.4 / PHP 8.3.36.
 Older and newer environments have not been verified.
@@ -19,13 +19,13 @@ Use only a separate test site until the paired product is accepted.
 
 Internal preview qualifications bind filtered HTML, formulas, verified image URLs,
 the selected accepted work version and current native state to a short-lived
-receipt. The preview response alone is not a consumed publication authorization;
-qualified external publication acceptance remains.
+receipt. The preview response alone is not a consumed publication authorization.
 
 The internal qualified publisher now consumes preview ticket identity in the
 same transaction as the real same-post publication and exact result. Historical
-recovery remains available after receipt expiry or key rotation. No external
-publisher is enabled. A restricted read-only admin preview is now provided.
+recovery remains available after receipt expiry or key rotation. The HTTP
+publisher accepts only the qualified request with its original receipt.
+A restricted read-only admin preview is provided.
 
 Select NotePress Preview from your own managed article's row action. Clicking
 Check and Preview reads that saved work version and issues a fresh preview;
@@ -46,7 +46,6 @@ The internal PHP renderer bundles locked CommonMark/WikiTexVC dependencies and
 licenses. It validates a bounded Markdown/formula subset and canonical media
 references, emits strict MathML and refuses substantive native KSES loss.
 PHP intl/dom/mbstring are required; discovery reports missing extensions.
-It provides no external render/write route, preview eligibility or publication.
 GET capabilities, paginated metadata, single-post reading, exact complete-work
 operation recovery and a selected-post change check are provided.
 Operation recovery requires the original request hash and current object
@@ -63,8 +62,13 @@ checked public-source correspondence; the explicit preview endpoint returns a
 qualification and an inert display document. These require direct core-authenticated
 requests, with cookie authentication using a REST header nonce. HTTPS is required
 outside WordPress's explicit local development environment.
-The basic reader's trusted Markdown/fingerprint, adoption, work saving, imports,
-media writes and publishing remain unavailable through the API. An internal development
+The basic reader's trusted Markdown/fingerprint remain unavailable. Separate
+selected-post APIs prepare complete content without writes, explicitly adopt,
+save, reconcile or release work, and publish only with a bound preview receipt.
+They reuse the same transaction, current permission authority and exact operation
+results. Preparation never changes the caller's base/epoch/revision/operation
+or grants permission; uncertainty requires checking the original operation.
+There are no post-creation, import or media-upload APIs. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no
 REST/UI/export access. Internal baselines are not complete fingerprints.
@@ -76,14 +80,15 @@ Article-level guards reject native post updates, trash/untrash/delete and protec
 metadata writes for active/frozen or invalid NotePress owner records. Owner/source
 metadata cannot be written through native metadata APIs on ordinary posts.
 Paired article reads retain the author's original core permissions and report a
-read-only mode without claiming the article is unmanaged. No external ownership
-writer, adoption API or adoption-race lock is implemented.
+read-only mode without claiming the article is unmanaged. Controlled work writes
+use the shared serialized owner/epoch/version service; they do not provide
+universal exclusion of skipped-plugin native requests.
 Bounded attachment preflight checks the full current managed reference set.
 Referenced media or incomplete/stale observations refuse supported edit/delete
 capabilities, REST/post updates and attachment lifecycle entry points.
 New native uploads retain their normal creation path. These preflights do not
 wrap arbitrary trusted-PHP metadata/image/file functions or provide universal
-native/file CAS. External media and article writers remain unavailable.
+native/file CAS. External media writing remains unavailable.
 The internal paired service can release ownership while retaining complete
 work/history and a durable epoch tombstone; explicit re-adoption advances the
 epoch and validates newly confirmed content. Ordinary plugin enable/disable
@@ -95,13 +100,15 @@ Current source qualification requires fresh native and active owner/epoch
 agreement. Only the verified core in-memory object cache and transactional core
 tables (including options) are eligible. Core SQL failure closes the dedicated
 connection; arbitrary hook external effects are not transactionally reversible.
-There is no external publish route or author publishing UI yet.
+The HTTP publisher delegates the qualified transaction; an author editing and
+publishing UI has not been implemented.
 An explicit internal reconciliation action can accept a freshly observed native
 base and selected complete work as a new revision after divergence. It preserves
 old versions and public source and does not alter the public article. Ordinary
 save/publish still refuses the old base; no automatic rebase or HTML conversion
 occurs. Historical reconciliation results are separately versioned and do not
-prove current alignment. External author reconciliation remains unavailable.
+prove current alignment. HTTP reconciliation requires an explicit bound action;
+an author difference-confirmation UI remains to be implemented.
 Referenced category/tag edit_term/delete_term capabilities are guarded, including
 category ancestors. Standard term-list bulk delete checks the entire selection
 before deleting; assignment and unrelated resource edits remain native.
