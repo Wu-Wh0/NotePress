@@ -15,7 +15,11 @@ It requires current article edit and upload rights, not publication rights.
 Original-result lookup never uploads again; explicit original-operation ending
 returns the accepted image or confirms no committed attachment, with possible
 file remnants. Database rollback does not delete files. No existing image is
-replaced or deleted. The author file-picker interface is not included yet.
+replaced or deleted. The writing page accepts one explicitly selected PNG/JPEG;
+choosing a file alone does not upload. Confirmed results append a canonical
+reference without saving or publishing. Cold recovery or intervening edits require
+explicit insertion. Unknown uploads retain the original journal and can be
+checked or explicitly ended without uploading again.
 
 == Installation ==
 Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload Plugin.

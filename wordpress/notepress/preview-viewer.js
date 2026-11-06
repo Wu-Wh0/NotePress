@@ -34,7 +34,8 @@
     refuse('内容类型无效。');
   };
   const hash = async (value) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
-    new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+    typeof value === 'string' ? new TextEncoder().encode(value) : value))]
+    .map((byte) => byte.toString(16).padStart(2, '0')).join('');
   const read = async (route, options = {}) => {
     if (new URL(notePressPreview.rest).origin !== location.origin) refuse('站点绑定不匹配。');
     const controller = new AbortController();
@@ -254,7 +255,7 @@
   if (!frame || fields.some((field) => !field)) return;
   const path = `posts/${binding.post}`;
   const slot = `notepress-author-v1:${location.origin}:${binding.site}:${binding.actor}:${binding.post}`;
-  const actions = ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'];
+  const actions = ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work', 'upload-image'];
   let observed;
   let checkpoint;
   let initialInput;
@@ -263,6 +264,7 @@
   let previousInput;
   let pending;
   let original;
+  let uploaded;
   let missing = false;
   let journalUnavailable = false;
   let needsCheck = true;
@@ -318,7 +320,15 @@
     element('author-publish').disabled = !!blocked || !qualification || !saved();
     element('author-recover').disabled = busy;
     element('author-retry').disabled = busy || !pending || !original || !missing ||
-      original.record.request_hash !== pending.request_hash || !navigator.locks;
+      pending.action === 'upload-image' || original.record.request_hash !== pending.request_hash || !navigator.locks;
+    element('author-image').disabled = !!blocked || notePressPreview.canUpload !== true;
+    element('author-upload').disabled = !!blocked || notePressPreview.canUpload !== true ||
+      element('author-image').files?.length !== 1;
+    element('author-image-recovery').hidden = pending?.action !== 'upload-image';
+    element('author-insert').disabled = busy || !uploaded || pending?.action !== 'upload-image' || !navigator.locks;
+    element('author-abandon').disabled = busy || pending?.action !== 'upload-image' ||
+      !!uploaded || !navigator.locks || notePressPreview.canUpload !== true;
+    element('author-image-reference').textContent = uploaded ? `已核实图片：${uploaded.reference}` : '';
   };
   const clearPreview = () => {
     clearTimeout(expiry);
@@ -379,13 +389,66 @@
     busy = true;
     controls();
     try { await action(); } catch (failure) {
-      status.textContent = pending ? '原操作尚未确认；保留记录，请核查结果，不要另行保存或发布。' :
+      status.textContent = pending?.action === 'upload-image' ?
+        '图片原操作尚未完成核查；请确认仍有文章编辑与上传权限，再核查或明确结束。' :
+        pending ? '原操作尚未确认；保留记录，请核查结果，不要另行保存或发布。' :
         (failure instanceof Error && /[\u3400-\u9fff]/.test(failure.message) ?
           failure.message : '无法核实内容、权限或服务器状态，请重新检查。');
     } finally {
       busy = false;
       controls();
     }
+  };
+  const clearRecord = (record) => {
+    if (canonical(slotRead()) !== canonical(record)) refuse('操作记录已改变，请重新核查。');
+    localStorage.removeItem(slot);
+    if (localStorage.getItem(slot) !== null) refuse('操作记录未能完成核查。');
+    pending = null;
+    original = null;
+    uploaded = null;
+  };
+  const insertImage = (record) => {
+    if (!uploaded || pending?.action !== 'upload-image' ||
+        canonical(slotRead()) !== canonical(record)) refuse('请先准确核查这次图片上传。');
+    const markdown = `![](${uploaded.reference})`;
+    invalidate();
+    if (!fields[2].value.includes(markdown)) fields[2].value += `\n\n${markdown}\n`;
+    compare();
+    clearRecord(record);
+    element('author-image').value = '';
+    status.textContent = '已插入核实后的图片引用，尚未保存或发布。';
+  };
+  const mediaResult = async (record, result) => {
+    const abandoned = result.schema === 'np-media-abandoned-result-v1';
+    const keys = abandoned ?
+      'action,actor,attachment,files_may_remain,operation_id,post,request_hash,schema,site' :
+      'action,actor,attachment,media,media_digest,operation_id,post,reference,request,request_hash,schema,site';
+    if (!bound(result) || Object.keys(result).sort().join(',') !== keys ||
+        result.operation_id !== record.operation_id || result.request_hash !== record.request_hash ||
+        result.action !== (abandoned ? 'abandon-upload' : 'upload-image') ||
+        result.schema !== (abandoned ? 'np-media-abandoned-result-v1' : 'np-media-upload-result-v1')) {
+      refuse('图片原操作结果无法准确核实。');
+    }
+    if (abandoned) {
+      if (result.attachment !== null || result.files_may_remain !== true) refuse('结束结果无法准确核实。');
+      return true;
+    }
+    const metadata = result.request;
+    if (!metadata || Object.keys(metadata).sort().join(',') !==
+        'action,actor,base,expected_epoch,expected_revision,length,mime,operation_id,post,schema,sha256,site' ||
+        !bound(metadata) || metadata.action !== 'upload-image' || metadata.schema !== 'np-media-upload-request-v1' ||
+        !['image/png', 'image/jpeg'].includes(metadata.mime) ||
+        !Number.isSafeInteger(metadata.length) || metadata.length < 1 || metadata.length > 5242880 ||
+        !['expected_epoch', 'expected_revision'].every((key) => Number.isSafeInteger(metadata[key]) && metadata[key] >= 0) ||
+        !/^np-native-state-v1:sha256:[a-f0-9]{64}$/.test(metadata.base) || !/^[a-f0-9]{64}$/.test(metadata.sha256) ||
+        metadata.operation_id !== record.operation_id || await hash(canonical(metadata)) !== record.request_hash ||
+        !Number.isSafeInteger(result.attachment) || result.attachment < 1 || result.attachment > 9999999999 ||
+        result.reference !== `notepress-media:${result.attachment}` || result.media?.id !== result.attachment ||
+        result.media.owner !== binding.actor || result.media.mime !== metadata.mime ||
+        result.media_digest !== `np-media-upload-v1:sha256:${await hash(canonical(result.media))}`) {
+      refuse('图片身份、原输入或媒体结果无法核实。');
+    }
+    return false;
   };
   const recover = async (record) => {
     missing = false;
@@ -395,6 +458,29 @@
     } catch (failure) {
       missing = failure.code === 'notepress_pending';
       throw failure;
+    }
+    if (record.action === 'upload-image') {
+      const abandoned = await mediaResult(record, result);
+      let fresh;
+      try { fresh = await state(); } catch {}
+      if (canonical(slotRead()) !== canonical(record)) refuse('操作记录已改变，请重新核查。');
+      const insertNow = !abandoned && original?.record.request_hash === record.request_hash &&
+        original.generation === generation && original.content === canonical(input());
+      invalidate();
+      observed = fresh ?? observed;
+      needsCheck = !fresh;
+      original = null;
+      compare();
+      if (abandoned) {
+        clearRecord(record);
+        needsCheck = true;
+        status.textContent = '这次上传已明确结束，没有已提交的附件；文件可能残留。请重新检查文章。';
+      } else {
+        uploaded = result;
+        if (insertNow) insertImage(record);
+        else status.textContent = '已核实原图片；当前输入保留，请明确插入已上传图片。';
+      }
+      return;
     }
     const schema = { 'adopt-work': 'np-work-result-v1', 'save-work': 'np-work-result-v1',
       'reconcile-work': 'np-reconciliation-result-v1', 'release-work': 'np-owner-result-v1',
@@ -409,11 +495,7 @@
     }
     let fresh;
     try { fresh = await state(); } catch {}
-    if (canonical(slotRead()) !== canonical(record)) refuse('操作记录已改变，请重新核查。');
-    localStorage.removeItem(slot);
-    if (localStorage.getItem(slot) !== null) refuse('操作记录未能完成核查。');
-    pending = null;
-    original = null;
+    clearRecord(record);
     invalidate();
     observed = fresh;
     needsCheck = !fresh;
@@ -460,10 +542,68 @@
     pending = record;
     localStorage.setItem(slot, JSON.stringify(record));
     if (canonical(slotRead()) !== canonical(record)) refuse('操作记录未能安全保留，已阻止写入。');
-    original = { record, body, route, method };
+    original = { record, body: record.action === 'upload-image' ? null : body, route, method,
+      generation, content: canonical(input()) };
     try { await send(route, body, method); } catch {}
     await recover(record);
   };
+  element('author-image').addEventListener('change', () => {
+    invalidate();
+    status.textContent = '已选择图片；明确点击上传并插入后才会上传。';
+  });
+  element('author-upload').addEventListener('click', () => run(async () => {
+    const file = element('author-image').files?.[0];
+    if (notePressPreview.canUpload !== true || !observed || needsCheck || pending || journalUnavailable ||
+        element('author-image').files?.length !== 1 || !file || !['image/png', 'image/jpeg'].includes(file.type) ||
+        !Number.isSafeInteger(file.size) || file.size < 1 || file.size > 5242880) {
+      refuse('请选择不超过 5 MiB 的 PNG/JPEG，并确认当前文章及上传权限。');
+    }
+    const before = version(observed);
+    invalidate();
+    const current = generation;
+    const content = canonical(input());
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (bytes.length !== file.size) refuse('图片读取不完整，已停止上传。');
+    const metadata = { schema: 'np-media-upload-request-v1', action: 'upload-image', ...binding,
+      operation_id: `ui-${[...crypto.getRandomValues(new Uint8Array(16))]
+        .map((byte) => byte.toString(16).padStart(2, '0')).join('')}`,
+      expected_epoch: observed.authority.writer_epoch, expected_revision: observed.authority.revision,
+      base: observed.current.fingerprint, mime: file.type, length: bytes.length, sha256: await hash(bytes) };
+    const requestHash = await hash(canonical(metadata));
+    let binary = '';
+    for (let offset = 0; offset < bytes.length; offset += 32768) {
+      binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+    }
+    const body = { ...metadata, bytes: btoa(binary) };
+    await locked(async () => {
+      pending = slotRead();
+      if (pending) refuse('请先核查原操作。');
+      if (notePressPreview.canUpload !== true || current !== generation || before !== version(observed) ||
+          content !== canonical(input()) || element('author-image').files?.[0] !== file) {
+        refuse('读取期间图片、内容、权限或版本已变化，请重新检查。');
+      }
+      const record = { schema: 'np-author-journal-v1', origin: location.origin, ...binding,
+        action: 'upload-image', operation_id: metadata.operation_id, request_hash: requestHash };
+      await execute(record, body, `${path}/media`, 'POST');
+    });
+  }));
+  element('author-insert').addEventListener('click', () => run(() => locked(async () => {
+    const record = slotRead();
+    if (!record || record.action !== 'upload-image') refuse('没有待确认的图片操作。');
+    await recover(record);
+    if (uploaded) insertImage(record);
+  })));
+  element('author-abandon').addEventListener('click', () => run(() => locked(async () => {
+    const record = slotRead();
+    if (!record || record.action !== 'upload-image' || uploaded || notePressPreview.canUpload !== true) {
+      refuse('请核查原图片操作及当前上传权限。');
+    }
+    try {
+      await send(`${path}/media-abandon`, { schema: 'np-media-abandon-request-v1', ...binding,
+        operation_id: record.operation_id, request_hash: record.request_hash });
+    } catch {}
+    await recover(record);
+  })));
   const confirmationRequired = () => observed.comparison === 'changed' || checkpoint !== version(observed);
   const confirmed = () => confirmation === canonical({ state: observed, content: input() });
   const mutate = async (action) => {
@@ -566,7 +706,8 @@
   })));
   element('author-retry').addEventListener('click', () => run(() => locked(async () => {
     pending = slotRead();
-    if (!pending || !original || original.record.request_hash !== pending.request_hash) refuse('没有可重试的原请求。');
+    if (!pending || pending.action === 'upload-image' || !original ||
+        original.record.request_hash !== pending.request_hash) refuse('没有可重试的原请求。');
     try { await recover(pending); return; } catch { if (!missing) throw new Error('原结果尚无法核实。'); }
     await execute(original.record, original.body, original.route, original.method);
   })));
@@ -605,6 +746,7 @@
   window.addEventListener('storage', (event) => {
     if (event.key !== slot) return;
     needsCheck = true;
+    uploaded = null;
     invalidate();
     try { pending = slotRead(); } catch {}
     controls();

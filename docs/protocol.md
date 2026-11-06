@@ -1630,7 +1630,7 @@ password or header nonce, HTTPS-outside-local and no-store gate as work writes.
 It accepts JSON only, at most 7,000,000 raw body bytes before parsing. Other
 endpoint limits remain unchanged. `media_write=true` means this creation-only
 operation and its original-operation settlement; it does not authorize replacing,
-deleting or updating an existing image. The author file-picker UI is separate.
+deleting or updating an existing image.
 
 The exact `np-media-upload-request-v1` fields are `schema`, `action=upload-image`,
 `site`, `actor`, positive selected `post`, `operation_id`, `expected_epoch`,
@@ -1703,3 +1703,32 @@ is repeatable without a new operation ID or second journal. COMMIT confirmation
 loss and lock timeout remain unknown until the original GET confirms a result.
 There is no automatic retry, orphan deletion, replacement or author CLI
 requirement.
+
+### Author image controls
+
+The existing selected-post writing page offers a single-file PNG/JPEG picker and
+explicit upload-and-insert action. Selection alone has no upload effect. The
+page supplies the current actor's `upload_files` observation separately from
+service availability; missing permission disables upload and refuses before
+reading a file or persisting a new journal. The server remains authoritative for
+permission changes after page load.
+
+The selected article's existing eight-field journal/Web Lock now accepts
+`upload-image`. Image bytes, metadata bodies, names and paths are not persisted
+in it. Every upload or explicit settlement is resolved through the original GET;
+media never uses the generic original-request resend button. Unknown outcomes
+retain that original record and block competing article writes.
+
+An unchanged live upload-and-insert intent appends only the verified canonical
+reference to current Markdown after exact result lookup. Intervening edits or
+cold recovery retain the current input and require explicit insertion of the
+verified image. The exact confirmed record is then cleared under the same lock;
+an already-present exact Markdown reference is not appended again if local
+record removal previously failed. This does not save or publish the text, and
+it invalidates old preview eligibility. Completed attachment data remains in
+WordPress before its reference is saved.
+
+Explicit ending uses the original identity/hash and still requires GET
+confirmation. A completed upload remains available for explicit insertion; an
+abandoned result clears only its exact record and requires a fresh article check.
+There is no automatic re-upload, orphan cleanup, replacement or extra journal.
