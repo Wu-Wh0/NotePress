@@ -227,13 +227,18 @@ function preview($request) {
 }
 
 function page() {
+    $new = !array_key_exists('post', $_GET);
     $value = $_GET['post'] ?? '';
     $post_id = is_string($value) ? (int) $value : 0;
     $post = $post_id ? get_post($post_id) : null;
-    if (!$post || (string) $post_id !== $value || $post->post_type !== 'post' ||
+    if (!$new && (!$post || (string) $post_id !== $value || $post->post_type !== 'post' ||
         !in_array($post->post_status, ['draft', 'publish'], true) || $post->post_password !== '' ||
-        (int) $post->post_author !== get_current_user_id() || !\NotePress\Guards\can_edit_post($post_id)) {
+        (int) $post->post_author !== get_current_user_id() || !\NotePress\Guards\can_edit_post($post_id))) {
         echo '<div class="wrap"><h1>NotePress 写作</h1><p>请从自己的文章列表选择“NotePress 写作”。</p></div>';
+        return;
+    }
+    if ($new && !current_user_can(get_post_type_object('post')->cap->create_posts)) {
+        echo '<div class="wrap"><h1>NotePress 写作</h1><p>当前账号没有新建文章的权限。</p></div>';
         return;
     }
     wp_enqueue_script('notepress-preview', plugins_url('preview-viewer.js', __FILE__), [],
@@ -241,7 +246,23 @@ function page() {
     wp_add_inline_script('notepress-preview', 'const notePressPreview = ' . wp_json_encode([
         'rest' => rest_url('notepress/v1/'), 'nonce' => wp_create_nonce('wp_rest'),
         'site' => \NotePress\site_binding()['id'], 'actor' => get_current_user_id(), 'post' => $post_id,
+        'editor' => add_query_arg('page', 'notepress-preview', admin_url('edit.php')),
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';', 'before');
+    if ($new) {
+        echo '<div class="wrap"><h1>NotePress 写作</h1><h2>新建草稿</h2>' .
+            '<p>只新建草稿，不会公开发布。创建后进入同一文章继续写作。</p>' .
+            '<p><label for="notepress-draft-title">标题</label>' .
+            '<input id="notepress-draft-title" type="text" class="large-text" disabled></p>' .
+            '<p><button type="button" class="button button-primary" id="notepress-draft-create" disabled>新建草稿</button> ' .
+            '<span id="notepress-draft-recovery" hidden><button type="button" class="button" ' .
+            'id="notepress-draft-recover" disabled>核查上次新建</button></span> ' .
+            '<span id="notepress-draft-next" hidden><button type="button" class="button" ' .
+            'id="notepress-draft-another" disabled>另建草稿</button></span> ' .
+            '<a id="notepress-draft-open" hidden>进入已确认的文章</a></p>' .
+            '<p id="notepress-preview-status" role="status" aria-live="polite">正在检查新建记录。</p>' .
+            '<p><a href="' . esc_url(admin_url('edit.php')) . '">返回文章列表</a></p></div>';
+        return;
+    }
     echo '<div class="wrap" id="notepress-preview"><h1>NotePress 写作</h1><h2 id="notepress-preview-title">' .
         esc_html($post->post_title) . '</h2><p id="notepress-preview-excerpt"></p>' .
         '<p>编辑不会改变公开文章。保存工作稿后，检查并预览，再明确发布到原文章。</p>' .

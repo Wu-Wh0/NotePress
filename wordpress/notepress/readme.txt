@@ -85,7 +85,12 @@ original operation and title. It does not adopt work or publish. Original result
 recovery works before the caller knows the assigned article ID, including a
 durable original noncommit after confirmed rollback. Missing or uncertain results
 never authorize a replacement create. Current creation permission is sufficient;
-publishing permission is not required. The author creation UI remains separate.
+publishing permission is not required. The NotePress writing submenu provides
+a title-only new-draft entry. It retains the original operation across navigation
+and checks it before creating again; unknown results cannot trigger replacement.
+Confirmed creation opens that same article's writing page. Returning to the
+new-draft entry offers the verified original article and an explicit separate
+action to begin another draft. No title or source is stored in the journal.
 There are no import or media-upload APIs. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no

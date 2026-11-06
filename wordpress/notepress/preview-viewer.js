@@ -3,33 +3,14 @@
   const status = element('preview-status');
   const frame = element('preview-frame');
   const fields = ['title', 'excerpt', 'markdown'].map((name) => element(`author-${name}`));
-  if (!status || !frame || fields.some((field) => !field)) return;
+  if (!status) return;
   const binding = { site: notePressPreview.site, actor: notePressPreview.actor, post: notePressPreview.post };
   if (!Number.isSafeInteger(binding.actor) || binding.actor < 1 ||
-      !Number.isSafeInteger(binding.post) || binding.post < 1 ||
+      !Number.isSafeInteger(binding.post) || binding.post < 0 ||
       typeof binding.site !== 'string' || !/^np-home-sha256:[a-f0-9]{64}$/.test(binding.site)) {
     status.textContent = '文章或身份无法准确表示，已停止读取和写入。';
     return;
   }
-  const path = `posts/${binding.post}`;
-  const slot = `notepress-author-v1:${location.origin}:${binding.site}:${binding.actor}:${binding.post}`;
-  const actions = ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'];
-  let observed;
-  let checkpoint;
-  let initialInput;
-  let terms = { category: [], post_tag: [] };
-  let termNames = [];
-  let previousInput;
-  let pending;
-  let original;
-  let missing = false;
-  let journalUnavailable = false;
-  let needsCheck = true;
-  let busy = false;
-  let generation = 0;
-  let qualification;
-  let confirmation;
-  let expiry;
   const refuse = (message) => { throw new Error(message); };
   const canonical = (value, depth = 0) => {
     if (depth > 32) refuse('内容结构过深。');
@@ -54,6 +35,242 @@
   };
   const hash = async (value) => [...new Uint8Array(await crypto.subtle.digest('SHA-256',
     new TextEncoder().encode(value)))].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  const read = async (route, options = {}) => {
+    if (new URL(notePressPreview.rest).origin !== location.origin) refuse('站点绑定不匹配。');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
+    try {
+      const response = await fetch(notePressPreview.rest +
+        route.replace('?', notePressPreview.rest.includes('?') ? '&' : '?'), {
+        ...options, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+        headers: { 'X-WP-Nonce': notePressPreview.nonce, ...options.headers },
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        const failure = new Error('服务器未确认操作，请检查变化或核查原操作。');
+        failure.code = result?.code;
+        throw failure;
+      }
+      return result;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  const send = (route, body, method = 'POST') => read(route, {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (binding.post === 0) {
+    const title = element('draft-title');
+    const create = element('draft-create');
+    const recoverButton = element('draft-recover');
+    const another = element('draft-another');
+    const open = element('draft-open');
+    if (!title || !create || !recoverButton || !another || !open) return;
+    const slot = `notepress-author-v1:${location.origin}:${binding.site}:${binding.actor}:0`;
+    let pending;
+    let completed;
+    let busy = false;
+    let unavailable = false;
+    let generation = 0;
+    const controls = () => {
+      const blocked = busy || unavailable || !navigator.locks || !crypto.subtle;
+      title.disabled = !!blocked || !!pending;
+      create.disabled = !!blocked || !!pending;
+      recoverButton.disabled = !!blocked || !pending || !!completed;
+      element('draft-recovery').hidden = !pending || !!completed;
+      element('draft-next').hidden = !completed;
+      another.disabled = !!blocked || !completed;
+      open.hidden = !completed;
+    };
+    const slotRead = () => {
+      try {
+        const raw = localStorage.getItem(slot);
+        if (raw === null) return null;
+        if (raw.length > 2048) refuse('操作记录不可用。');
+        const record = JSON.parse(raw);
+        if (Object.keys(record).sort().join(',') !==
+            'action,actor,operation_id,origin,post,request_hash,schema,site' ||
+            record.schema !== 'np-author-journal-v1' || record.origin !== location.origin ||
+            Object.entries(binding).some(([key, value]) => record[key] !== value) ||
+            record.action !== 'create-draft' || typeof record.operation_id !== 'string' ||
+            record.operation_id.length < 1 || record.operation_id.length > 64 ||
+            /[^A-Za-z0-9._:-]/.test(record.operation_id) ||
+            typeof record.request_hash !== 'string' || record.request_hash.length !== 64 ||
+            /[^a-f0-9]/.test(record.request_hash)) refuse('操作记录不可用。');
+        return record;
+      } catch {
+        unavailable = true;
+        refuse('新建记录无法核实，已阻止重复新建；请保留此页面。');
+      }
+    };
+    const same = (record) => {
+      if (Object.entries(binding).some(([key, value]) => notePressPreview[key] !== value) ||
+          canonical(slotRead()) !== canonical(record)) refuse('身份或新建记录已变化，请核查原操作。');
+    };
+    const clear = (record) => {
+      same(record);
+      try {
+        localStorage.removeItem(slot);
+        if (localStorage.getItem(slot) !== null) refuse('记录未清除。');
+      } catch {
+        unavailable = true;
+        refuse('新建记录无法安全更新，请保留原记录。');
+      }
+      pending = null;
+      completed = null;
+    };
+    const locked = async (action) => {
+      if (!navigator.locks || !crypto.subtle) refuse('此浏览器无法安全保留操作状态，请使用支持的浏览器。');
+      return navigator.locks.request(slot, { ifAvailable: true }, async (lock) => {
+        if (!lock) refuse('另一标签页正在处理新建，请稍后核查。');
+        return action();
+      });
+    };
+    const recover = async (record, navigate = false) => {
+      const result = await read(`operations/${encodeURIComponent(record.operation_id)}?request_hash=${record.request_hash}`);
+      same(record);
+      if (result?.action !== 'create-draft' || result.site !== binding.site || result.actor !== binding.actor ||
+          result.operation_id !== record.operation_id || result.request_hash !== record.request_hash) {
+        refuse('原新建结果无法核实，请保留记录。');
+      }
+      if (result.schema === 'np-operation-refusal-v1') {
+        if (Object.keys(result).sort().join(',') !==
+            'action,actor,operation_id,outcome,post,reason,request_hash,schema,site' ||
+            result.post !== 0 || result.outcome !== 'not-committed' ||
+            typeof result.reason !== 'string' || !/^[a-z][a-z0-9_]{0,95}$/.test(result.reason)) {
+          refuse('原新建结果无法核实，请保留记录。');
+        }
+        clear(record);
+        status.textContent = '已核实上次没有创建文章，可以修改标题后重新新建。';
+        return;
+      }
+      const initial = result.initial;
+      const snapshot = initial?.snapshot;
+      const native = snapshot?.native;
+      const original = { schema: 'np-draft-request-v1', action: 'create-draft', ...binding,
+        operation_id: record.operation_id, title: result.title };
+      if (Object.keys(result).sort().join(',') !==
+          'action,actor,initial,operation_id,post,request_hash,schema,site,title,write_authorized' ||
+          result.schema !== 'np-draft-result-v1' || result.write_authorized !== false ||
+          !Number.isSafeInteger(result.post) || result.post < 1 || typeof result.title !== 'string' ||
+          initial?.schema !== 'np-native-state-v1' || initial.write_authorized !== false ||
+          snapshot?.schema !== 'np-native-state-v1' || snapshot.domain !== 'notepress-native-state' ||
+          snapshot.site !== binding.site || snapshot.post_id !== result.post ||
+          native?.ID !== result.post || native.post_author !== binding.actor || native.post_type !== 'post' ||
+          native.post_status !== 'draft' || native.post_title !== result.title ||
+          native.post_content !== '' || native.post_excerpt !== '' || native.post_parent !== 0 ||
+          native.post_password_present !== false || native.post_content_filtered !== '' ||
+          native.featured_media?.exists !== false || !Array.isArray(snapshot.media) || snapshot.media.length ||
+          await hash(canonical(original)) !== record.request_hash ||
+          initial.fingerprint !== `np-native-state-v1:sha256:${await hash(canonical(snapshot))}`) {
+        refuse('原新建结果无法核实，请保留记录。');
+      }
+      same(record);
+      if (typeof notePressPreview.editor !== 'string') refuse('写作入口无法核实。');
+      const target = new URL(notePressPreview.editor, location.origin);
+      if (target.origin !== location.origin) refuse('写作入口与本站不匹配。');
+      target.searchParams.set('post', String(result.post));
+      completed = result;
+      open.href = target.href;
+      status.textContent = '已核实草稿创建结果，可继续写作；它不会恢复或覆盖后续修改。';
+      controls();
+      if (navigate) location.assign(target.href);
+    };
+    const run = async (action) => {
+      if (busy || unavailable) return;
+      busy = true;
+      controls();
+      try { await locked(action); }
+      catch (failure) {
+        status.textContent = pending ? '新建结果尚未确认，请核查原操作，不要重复新建。' : failure.message;
+      } finally { busy = false; controls(); }
+    };
+    title.addEventListener('input', () => { generation++; });
+    create.addEventListener('click', () => {
+      const source = title.value;
+      const current = generation;
+      return run(async () => {
+        pending = slotRead();
+        if (pending) return recover(pending);
+        const normalized = source.replace(/\r\n?/g, '\n');
+        if (!normalized.trim() || normalized.includes('\0') || new TextEncoder().encode(normalized).length > 1024) {
+          refuse('请输入较短且有效的标题。');
+        }
+        const operation = 'ui-' + [...crypto.getRandomValues(new Uint8Array(16))]
+          .map((byte) => byte.toString(16).padStart(2, '0')).join('');
+        const body = { schema: 'np-draft-request-v1', action: 'create-draft', ...binding,
+          operation_id: operation, title: normalized };
+        const record = { schema: 'np-author-journal-v1', origin: location.origin, ...binding,
+          action: 'create-draft', operation_id: operation, request_hash: await hash(canonical(body)) };
+        if (current !== generation || title.value !== source ||
+            Object.entries(binding).some(([key, value]) => notePressPreview[key] !== value) || slotRead()) {
+          refuse('标题、身份或新建记录已变化，请重新检查。');
+        }
+        try {
+          localStorage.setItem(slot, JSON.stringify(record));
+          same(record);
+        } catch {
+          unavailable = true;
+          refuse('无法安全保留新建记录，未发送请求。');
+        }
+        pending = record;
+        controls();
+        status.textContent = '正在新建草稿，请勿重复提交。';
+        try { await send('posts', body); } catch {}
+        await recover(record, true);
+      });
+    });
+    recoverButton.addEventListener('click', () => run(async () => {
+      pending = slotRead();
+      if (!pending) refuse('没有可核查的新建记录。');
+      await recover(pending);
+    }));
+    another.addEventListener('click', () => run(async () => {
+      if (!completed || !pending) refuse('请先核查上次的新建结果。');
+      clear(pending);
+      generation++;
+      title.value = '';
+      status.textContent = '请输入另一篇草稿的标题，再明确点击新建。';
+    }));
+    window.addEventListener('storage', (event) => {
+      if (event.key !== slot && event.key !== null) return;
+      generation++;
+      completed = null;
+      try {
+        const current = slotRead();
+        if (pending && !current) unavailable = true;
+        pending = current;
+      } catch {}
+      controls();
+      status.textContent = '另一标签页的新建记录已变化，请核查原操作。';
+    });
+    run(async () => {
+      pending = slotRead();
+      if (pending) await recover(pending);
+      else status.textContent = '填写标题并明确新建；草稿不会公开发布。';
+    });
+    return;
+  }
+  if (!frame || fields.some((field) => !field)) return;
+  const path = `posts/${binding.post}`;
+  const slot = `notepress-author-v1:${location.origin}:${binding.site}:${binding.actor}:${binding.post}`;
+  const actions = ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'];
+  let observed;
+  let checkpoint;
+  let initialInput;
+  let terms = { category: [], post_tag: [] };
+  let termNames = [];
+  let previousInput;
+  let pending;
+  let original;
+  let missing = false;
+  let journalUnavailable = false;
+  let needsCheck = true;
+  let busy = false;
+  let generation = 0;
+  let qualification;
+  let confirmation;
+  let expiry;
   const input = () => ({ title: fields[0].value, excerpt: fields[1].value, markdown: fields[2].value,
     terms: structuredClone(terms) });
   const version = (state) => canonical(state);
@@ -130,30 +347,6 @@
     element('author-terms').textContent = '分类/标签保留当前选定工作稿的设置：' +
       termNames.join('、');
   };
-  const read = async (route, options = {}) => {
-    if (new URL(notePressPreview.rest).origin !== location.origin) refuse('站点绑定不匹配。');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 30000);
-    try {
-      const response = await fetch(notePressPreview.rest +
-        route.replace('?', notePressPreview.rest.includes('?') ? '&' : '?'), {
-        ...options, signal: controller.signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-        headers: { 'X-WP-Nonce': notePressPreview.nonce, ...options.headers },
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        const failure = new Error('服务器未确认操作，请检查变化或核查原操作。');
-        failure.code = result?.code;
-        throw failure;
-      }
-      return result;
-    } finally {
-      clearTimeout(timer);
-    }
-  };
-  const send = (route, body, method = 'POST') => read(route, {
-    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  });
   const state = async () => {
     const result = await read(`${path}/work`);
     if (!bound(result) || result.schema !== 'np-work-state-v1' || result.write_authorized !== false ||

@@ -12,6 +12,7 @@ const base = `np-native-state-v1:sha256:${'a'.repeat(64)}`;
 const digest = `np-content-v2:sha256:${'c'.repeat(64)}`;
 const requestHash = '8a6c7d78ad32d8ad0c3165c9596ecfa8e00665e0394a91d7b9ac6391cdbcb07c';
 const operation = 'ui-000102030405060708090a0b0c0d0e0f';
+const draftHash = '53a19aa0ab04131295d1476e7b0ced1eb0e98e617ab099d4a559b1c315bf74f9';
 const origin = 'https://example.test';
 const slot = `notepress-author-v1:${origin}:${binding.site}:${binding.actor}:${binding.post}`;
 const content = { title: 'Saved title', excerpt: 'Saved excerpt', markdown: 'Saved source', terms: [] };
@@ -28,6 +29,19 @@ const record = () => ({ schema: 'np-author-journal-v1', origin, ...binding, acti
   operation_id: operation, request_hash: requestHash });
 const result = () => ({ schema: 'np-work-result-v1', action: 'save-work', ...binding,
   operation_id: operation, request_hash: requestHash, writer_epoch: 1, revision: 2, base, content_digest: digest });
+const draftRecord = () => ({ ...record(), post: 0, action: 'create-draft', request_hash: draftHash });
+const draftResult = () => ({
+  schema: 'np-draft-result-v1', action: 'create-draft', site: binding.site, actor: binding.actor,
+  post: 905, operation_id: operation, request_hash: draftHash, title: 'TESTONLY 新草稿',
+  initial: { schema: 'np-native-state-v1', write_authorized: false,
+    fingerprint: 'np-native-state-v1:sha256:0c3ee983a0a0d91623c875c77fa6fbbcc6575951571f9a542f06e56b73ea8285',
+    snapshot: { schema: 'np-native-state-v1', domain: 'notepress-native-state', site: binding.site, post_id: 905,
+      native: { ID: 905, post_author: binding.actor, post_type: 'post', post_status: 'draft',
+        post_title: 'TESTONLY 新草稿', post_content: '', post_excerpt: '', post_parent: 0,
+        post_password_present: false, post_content_filtered: '', featured_media: { exists: false, id: null } },
+      media: [], terms: [] } },
+  write_authorized: false,
+});
 const until = async (condition) => {
   const deadline = Date.now() + 3000;
   while (!condition() && Date.now() < deadline) await pause(2);
@@ -38,11 +52,14 @@ function deferred() {
   return { promise: new Promise((done) => { resolve = done; }), resolve: (value) => resolve(value) };
 }
 function editor(options = {}) {
+  const activeBinding = { ...binding, ...options.binding };
+  const activeSlot = `notepress-author-v1:${origin}:${activeBinding.site}:${activeBinding.actor}:${activeBinding.post}`;
   const elements = new Map();
   const storage = options.storage ?? new Map();
   const events = new Map();
   const calls = [];
   const timers = new Map();
+  const navigations = [];
   let timerId = 0;
   let holding = false;
   let context;
@@ -65,10 +82,11 @@ function editor(options = {}) {
   context = vm.createContext({
     document: { getElementById: (name) => element(name.replace(/^notepress-/, '')) },
     window: { addEventListener: (name, callback) => events.set(name, callback) },
-    location: { origin }, notePressPreview: { ...binding, ...options.binding,
+    location: { origin, assign: (url) => navigations.push(url) }, notePressPreview: { ...activeBinding,
+      editor: `${origin}/wp-admin/edit.php?page=notepress-preview`,
       rest: options.rest ?? `${origin}/wp-json/notepress/v1/`, nonce: 'TESTONLY-nonce' },
     navigator: { locks: options.noLocks ? undefined : { request: async (key, flags, callback) => {
-      assert.equal(key, slot);
+      assert.equal(key, activeSlot);
       assert.equal(flags.ifAvailable, true);
       if (options.lockBusy) return callback(null);
       assert.equal(holding, false);
@@ -77,12 +95,16 @@ function editor(options = {}) {
     } } },
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
-      setItem: (key, value) => { assert(holding, 'journal write escaped its lock'); storage.set(key, value); },
+      setItem: (key, value) => {
+        assert(holding, 'journal write escaped its lock');
+        if (options.storageFailWrite) throw new Error('TESTONLY quota');
+        storage.set(key, value);
+      },
       removeItem: (key) => { assert(holding, 'journal clear escaped its lock'); storage.delete(key); },
     },
     TextEncoder, TextDecoder, URL, AbortController, Uint8Array,
     structuredClone: (value) => into(value),
-    crypto: { subtle: crypto.webcrypto.subtle,
+    crypto: { subtle: options.noCrypto ? undefined : (options.subtle ?? crypto.webcrypto.subtle),
       getRandomValues: (buffer) => { buffer.set(Array.from({ length: buffer.length }, (_, index) => index)); return buffer; } },
     setTimeout: (callback, milliseconds) => { const id = ++timerId; timers.set(id, { callback, milliseconds }); return id; },
     clearTimeout: (id) => timers.delete(id),
@@ -90,6 +112,17 @@ function editor(options = {}) {
       calls.push({ url, request });
       const parsed = new URL(url);
       const route = (parsed.searchParams.get('rest_route') ?? parsed.pathname).split('/').pop();
+      if (activeBinding.post === 0) {
+        if (route === 'posts' && request.method === 'POST') {
+          assert(holding, 'creation escaped its lock');
+          assert.deepEqual(JSON.parse(storage.get(activeSlot)), draftRecord(), 'creation preceded durable identity');
+          return options.create ? options.create(JSON.parse(request.body), response) : response(draftResult());
+        }
+        if (route === operation && !request.method) {
+          return options.creationResult ? options.creationResult(response) : response(draftResult());
+        }
+        throw new Error('unexpected creation route');
+      }
       if (route === 'work' && !request.method) return response(options.state ? await options.state(current) : current);
       if (route === 'prepare') return response(await (options.prepare ?? prepare)(JSON.parse(request.body), prepare));
       if (route === operation) return options.operation ? response(await options.operation()) :
@@ -108,7 +141,7 @@ function editor(options = {}) {
     },
   });
   vm.runInContext(source, context);
-  return { element, storage, calls, events, timers, get current() { return current; },
+  return { element, storage, calls, events, timers, navigations, context, get current() { return current; },
     ready: () => until(() => element('author-markdown').value === 'Saved source' && !element('author-check').disabled),
     click: (name) => element(name).listeners.get('click')(),
     edit: (name, value) => { element(`author-${name}`).value = value; element(`author-${name}`).listeners.get('input')(); },
@@ -342,4 +375,191 @@ test('corrupt journal and cross-tab notification cannot clear pending data or re
   assert.equal(healthy.element('author-markdown').value, 'Current local input');
   assert.equal(healthy.element('preview-frame').hidden, true);
   assert.deepEqual(JSON.parse(healthy.storage.get(slot)), record());
+});
+
+const draftSlot = `notepress-author-v1:${origin}:${binding.site}:${binding.actor}:0`;
+const creator = (options = {}) => editor({ ...options, binding: { post: 0, ...options.binding } });
+const titleDraft = (client) => {
+  client.element('draft-title').value = 'TESTONLY 新草稿';
+  client.element('draft-title').listeners.get('input')();
+};
+const readyDraft = (client) => until(() => !client.element('draft-create').disabled);
+const draftWrites = (client) => client.calls.filter(({ request }) => request.method === 'POST');
+
+test('draft creation persists only original identity before one POST then reads it and opens the assigned ID', async () => {
+  const client = creator({ rest: `${origin}/index.php?rest_route=/notepress/v1/` });
+  await readyDraft(client);
+  assert.equal(client.calls.length, 0);
+  titleDraft(client);
+  await client.click('draft-create');
+  assert.equal(draftWrites(client).length, 1);
+  const written = JSON.parse(draftWrites(client)[0].request.body);
+  assert.deepEqual(written, { schema: 'np-draft-request-v1', action: 'create-draft',
+    site: binding.site, actor: binding.actor, post: 0, operation_id: operation, title: 'TESTONLY 新草稿' });
+  assert.deepEqual(JSON.parse(client.storage.get(draftSlot)), draftRecord());
+  const lookup = new URL(client.calls[1].url);
+  assert.equal(lookup.searchParams.get('rest_route'), `/notepress/v1/operations/${operation}`);
+  assert.equal(lookup.searchParams.get('request_hash'), draftHash);
+  assert.equal(client.calls[1].request.headers['X-WP-Nonce'], 'TESTONLY-nonce');
+  assert.equal(client.calls[1].request.credentials, 'same-origin');
+  assert.deepEqual(client.navigations, [`${origin}/wp-admin/edit.php?page=notepress-preview&post=905`]);
+  assert.equal(client.element('draft-create').disabled, true);
+});
+
+test('lost creation response and cold startup recover the original without replay or replacement', async () => {
+  const client = creator({ create: async () => { throw new Error('TESTONLY response lost'); } });
+  await readyDraft(client);
+  titleDraft(client);
+  await client.click('draft-create');
+  assert.equal(draftWrites(client).length, 1);
+  assert.equal(client.navigations.length, 1);
+  const cold = creator({ storage: client.storage });
+  await until(() => !cold.element('draft-open').hidden);
+  assert.equal(cold.calls.length, 1);
+  assert.equal(draftWrites(cold).length, 0);
+  assert.equal(cold.navigations.length, 0);
+  assert.equal(cold.element('draft-open').href, client.navigations[0]);
+  assert.deepEqual(JSON.parse(cold.storage.get(draftSlot)), draftRecord());
+  await cold.click('draft-another');
+  assert.equal(cold.storage.has(draftSlot), false);
+  assert.equal(cold.element('draft-title').value, '');
+  assert.equal(cold.element('draft-create').disabled, false);
+  assert.equal(draftWrites(cold).length, 0);
+});
+
+test('draft recovery rejects changed identity, request hash, native policy, snapshot digest and title', async () => {
+  for (const change of [
+    (value) => { value.actor++; },
+    (value) => { value.request_hash = 'e'.repeat(64); },
+    (value) => { value.initial.snapshot.native.post_content = 'changed'; },
+    (value) => { value.initial.fingerprint = base; },
+    (value) => { value.title = 'another title'; },
+    (value) => { value.post = Number.MAX_SAFE_INTEGER + 1; },
+  ]) {
+    const value = draftResult();
+    change(value);
+    const client = creator({ storage: new Map([[draftSlot, JSON.stringify(draftRecord())]]),
+      creationResult: async (response) => response(value) });
+    await until(() => client.calls.length === 1 && !client.element('draft-recover').disabled);
+    assert.equal(client.element('draft-open').hidden, true);
+    assert.equal(client.navigations.length, 0);
+    assert.deepEqual(JSON.parse(client.storage.get(draftSlot)), draftRecord());
+    assert.equal(draftWrites(client).length, 0);
+  }
+});
+
+const draftRefusal = () => ({ ...draftRecord(), schema: 'np-operation-refusal-v1',
+  outcome: 'not-committed', reason: 'draft_refused' });
+const refusalResult = () => {
+  const value = draftRefusal();
+  delete value.origin;
+  return value;
+};
+test('only an exact original draft noncommit clears its record; absence and forged refusal remain pending', async () => {
+  const client = creator({ storage: new Map([[draftSlot, JSON.stringify(draftRecord())]]),
+    creationResult: async (response) => response(refusalResult()) });
+  await readyDraft(client);
+  assert.equal(client.storage.has(draftSlot), false);
+  assert.equal(draftWrites(client).length, 0);
+  for (const value of [{ code: 'notepress_internal_pending' }, { ...refusalResult(), post: 905 },
+    { ...refusalResult(), request_hash: 'e'.repeat(64) }]) {
+    const pending = creator({ storage: new Map([[draftSlot, JSON.stringify(draftRecord())]]),
+      creationResult: async (response) => response(value, !value.code) });
+    await until(() => pending.calls.length === 1 && !pending.element('draft-recover').disabled);
+    assert.deepEqual(JSON.parse(pending.storage.get(draftSlot)), draftRecord());
+    assert.equal(pending.element('draft-create').disabled, true);
+    assert.equal(pending.navigations.length, 0);
+  }
+});
+
+test('title, identity and competing record changes during hashing stop the old create before it is sent', async () => {
+  for (const change of ['title', 'actor', 'storage']) {
+    const gate = deferred();
+    let hashing = false;
+    const client = creator({ subtle: { digest: async (...args) => {
+      hashing = true;
+      await gate.promise;
+      return crypto.webcrypto.subtle.digest(...args);
+    } } });
+    await readyDraft(client);
+    titleDraft(client);
+    const sending = client.click('draft-create');
+    await until(() => hashing);
+    if (change === 'title') {
+      client.element('draft-title').value += ' changed';
+      client.element('draft-title').listeners.get('input')();
+    } else if (change === 'actor') client.context.notePressPreview.actor++;
+    else client.storage.set(draftSlot, JSON.stringify(draftRecord()));
+    gate.resolve();
+    await sending;
+    assert.equal(draftWrites(client).length, 0);
+    assert.equal(client.navigations.length, 0);
+    assert.equal(client.storage.has(draftSlot), change === 'storage');
+  }
+});
+
+test('stale positive or negative draft recovery cannot clear or navigate past another tabs new record', async () => {
+  for (const value of [draftResult(), refusalResult()]) {
+    const gate = deferred();
+    const storage = new Map([[draftSlot, JSON.stringify(draftRecord())]]);
+    const client = creator({ storage, creationResult: async (response) => {
+      await gate.promise;
+      return response(value);
+    } });
+    await until(() => client.calls.length === 1);
+    const newer = { ...draftRecord(), operation_id: 'ui-another', request_hash: 'd'.repeat(64) };
+    storage.set(draftSlot, JSON.stringify(newer));
+    client.events.get('storage')({ key: draftSlot });
+    gate.resolve();
+    await until(() => !client.element('draft-recover').disabled);
+    assert.deepEqual(JSON.parse(storage.get(draftSlot)), newer);
+    assert.equal(client.navigations.length, 0);
+    assert.equal(client.element('draft-open').hidden, true);
+  }
+});
+
+test('unsupported facilities, corrupt storage and failed durable write cannot send a draft', async () => {
+  for (const options of [{ noLocks: true }, { noCrypto: true },
+    { storage: new Map([[draftSlot, '{"schema":"broken"}']]) }]) {
+    const client = creator(options);
+    await until(() => client.element('preview-status').textContent !== '');
+    assert.equal(client.element('draft-create').disabled, true);
+    assert.equal(client.calls.length, 0);
+  }
+  const client = creator({ storageFailWrite: true });
+  await readyDraft(client);
+  titleDraft(client);
+  await client.click('draft-create');
+  assert.equal(client.calls.length, 0);
+  assert.equal(client.storage.has(draftSlot), false);
+  assert.equal(client.element('draft-create').disabled, true);
+});
+
+test('empty and invalid draft titles, another tabs lock and a second click never submit an extra create', async () => {
+  const client = creator();
+  await readyDraft(client);
+  for (const title of ['', '   ', '\0', 'x'.repeat(1025), '\ud800']) {
+    client.element('draft-title').value = title;
+    await client.click('draft-create');
+    assert.equal(client.calls.length, 0);
+    assert.equal(client.storage.has(draftSlot), false);
+  }
+  const locked = creator({ lockBusy: true });
+  await until(() => locked.element('preview-status').textContent !== '');
+  titleDraft(locked);
+  await locked.click('draft-create');
+  assert.equal(locked.calls.length, 0);
+  const gate = deferred();
+  const busy = creator({ create: async (_body, response) => {
+    await gate.promise;
+    return response(draftResult());
+  } });
+  await readyDraft(busy);
+  titleDraft(busy);
+  const creating = busy.click('draft-create');
+  await until(() => draftWrites(busy).length === 1);
+  await busy.click('draft-create');
+  gate.resolve();
+  await creating;
+  assert.equal(draftWrites(busy).length, 1);
 });
