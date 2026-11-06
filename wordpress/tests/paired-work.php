@@ -147,6 +147,10 @@ if (in_array($argv[1] ?? '', ['media-guards', 'media-reentry'], true)) {
     require __DIR__ . '/media-guards.php';
     exit;
 }
+if (($argv[1] ?? '') === 'reconciliation') {
+    require __DIR__ . '/reconciliation.php';
+    exit;
+}
 if (($argv[1] ?? '') === 'owner-epoch') {
     require __DIR__ . '/owner-epoch.php';
     exit;

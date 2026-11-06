@@ -122,7 +122,7 @@ function request_hash($request) {
     if (!keys_equal($request, ['action', 'actor', 'base', 'content', 'expected_content_digest', 'expected_epoch',
             'expected_revision', 'operation_id', 'post', 'schema', 'site']) ||
         $request['schema'] !== 'np-work-request-v1' ||
-        !in_array($request['action'], ['adopt-work', 'save-work', 'release-work', 'publish-work'], true) ||
+        !in_array($request['action'], ['adopt-work', 'save-work', 'release-work', 'publish-work', 'reconcile-work'], true) ||
         !is_string($request['site']) || !preg_match('/^np-home-sha256:[a-f0-9]{64}$/D', $request['site']) ||
         !is_int($request['actor']) || $request['actor'] < 1 ||
         !is_int($request['post']) || $request['post'] < 1 ||
@@ -412,6 +412,27 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
     if (($result['schema'] ?? null) === 'np-publication-result-v1') {
         return \NotePress\Publication\validate_result($result, $site, $post_id, $operation_id, $request_hash);
     }
+    if (($result['schema'] ?? null) === 'np-reconciliation-result-v1') {
+        if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'input_base', 'input_operation',
+                'operation_id', 'post', 'request_hash', 'revision', 'schema', 'site', 'writer_epoch']) ||
+            $result['action'] !== 'reconcile-work' || $result['operation_id'] !== $operation_id ||
+            $result['request_hash'] !== $request_hash || !is_string($result['input_operation'])) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+        $work = version($site, $post_id, get_current_user_id(), $operation_id);
+        $input = version($site, $post_id, get_current_user_id(), $result['input_operation']);
+        foreach (['site', 'actor', 'post', 'operation_id', 'base', 'content_digest', 'writer_epoch', 'revision'] as $key) {
+            if ($result[$key] !== $work[$key]) {
+                throw new Failure('operation_result_unavailable', 409);
+            }
+        }
+        if ($input['revision'] === PHP_INT_MAX || $work['revision'] !== $input['revision'] + 1 ||
+            $work['writer_epoch'] !== $input['writer_epoch'] || $result['input_base'] !== $input['base'] ||
+            $work['base'] === $input['base']) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+        return $result;
+    }
     if (($result['schema'] ?? null) === 'np-owner-result-v1') {
         if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'operation_id', 'post',
                 'request_hash', 'revision', 'schema', 'site', 'state', 'work_epoch', 'work_operation', 'writer_epoch']) ||
@@ -558,6 +579,7 @@ function save_work($request) {
             $active = $article && $article['state'] === 'active';
             $release = $request['action'] === 'release-work';
             $publish = $request['action'] === 'publish-work';
+            $reconcile = $request['action'] === 'reconcile-work';
             if (($active && $request['action'] === 'adopt-work') || (!$active && $request['action'] !== 'adopt-work')) {
                 throw new Failure('adoption_required', 409);
             }
@@ -588,8 +610,12 @@ function save_work($request) {
             if ($prepared['content_digest'] !== $request['expected_content_digest']) {
                 throw new Failure('content_conflict', 409);
             }
-            if ($native['fingerprint'] !== $request['base'] || (!$release && $active && $existing['base'] !== $request['base'])) {
+            if ($native['fingerprint'] !== $request['base'] ||
+                (!$release && !$reconcile && $active && $existing['base'] !== $request['base'])) {
                 throw new Failure('base_conflict', 409);
+            }
+            if ($reconcile && $existing['base'] === $request['base']) {
+                throw new Failure('reconciliation_not_required', 409);
             }
             $epoch = $active && !$release ? $request['expected_epoch'] : $request['expected_epoch'] + 1;
             if ($release) {
@@ -666,6 +692,10 @@ function save_work($request) {
                         'render_version' => $prepared['content']->render_version, 'status' => 'publish',
                         'link' => $native['snapshot']->native->permalink];
                 }
+                if ($reconcile) {
+                    $result['schema'] = 'np-reconciliation-result-v1';
+                    $result += ['input_base' => $existing['base'], 'input_operation' => $existing['operation_id']];
+                }
             }
             if (encode(checked(\NotePress\Snapshot\read_native_state($request['site'], $post_id))) !== encode($native)) {
                 throw new Failure('write_readback_failed', 500);
@@ -691,12 +721,16 @@ function save_work($request) {
             if (read_operation($request['site'], $post_id, $request['operation_id'], $request_hash) !== $result) {
                 throw new Failure('pending', 503);
             }
-            if ($publish) {
+            if ($publish || $reconcile) {
                 $current = read_work($request['site'], $post_id);
-                if (is_wp_error($current) || !$current['public_source'] || !$current['public_source']['current'] ||
-                    $current['public_source']['operation'] !== $result) {
-                    $result = new \WP_Error('notepress_publication_current_changed',
-                        'Publication committed; current state needs reconciliation. Do not replay.',
+                $aligned = !is_wp_error($current) && ($publish ?
+                    ($current['public_source'] && $current['public_source']['current'] &&
+                        $current['public_source']['operation'] === $result) :
+                    ($current['authority']['state'] === 'active' && $current['comparison'] === 'matches' &&
+                        $current['work']['operation_id'] === $request['operation_id']));
+                if (!$aligned) {
+                    $result = new \WP_Error($publish ? 'notepress_publication_current_changed' : 'notepress_reconciliation_current_changed',
+                        'Operation committed; current state needs reconciliation. Do not replay.',
                         ['status' => 409, 'outcome' => 'committed', 'operation' => $result]);
                 }
             }

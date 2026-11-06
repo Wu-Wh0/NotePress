@@ -72,6 +72,12 @@ agreement. Only the verified core in-memory object cache and transactional core
 tables (including options) are eligible. Core SQL failure closes the dedicated
 connection; arbitrary hook external effects are not transactionally reversible.
 There is no external publish route, trusted preview or author publishing UI yet.
+An explicit internal reconciliation action can accept a freshly observed native
+base and selected complete work as a new revision after divergence. It preserves
+old versions and public source and does not alter the public article. Ordinary
+save/publish still refuses the old base; no automatic rebase or HTML conversion
+occurs. Historical reconciliation results are separately versioned and do not
+prove current alignment. External author reconciliation remains unavailable.
 Referenced category/tag edit_term/delete_term capabilities are guarded, including
 category ancestors. Standard term-list bulk delete checks the entire selection
 before deleting; assignment and unrelated resource edits remain native.
