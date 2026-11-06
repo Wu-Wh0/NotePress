@@ -427,11 +427,18 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
             $result['outcome'] !== 'not-committed' || $result['site'] !== $site ||
             $result['actor'] !== get_current_user_id() || $result['post'] !== $post_id ||
             $result['operation_id'] !== $operation_id || $result['request_hash'] !== $request_hash ||
-            !in_array($result['action'], ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'], true) ||
+            !(($post_id === 0 && $result['action'] === 'create-draft') ||
+                ($post_id > 0 && in_array($result['action'],
+                    ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'], true))) ||
             !is_string($result['reason']) || !preg_match('/^[a-z][a-z0-9_]{0,95}$/D', $result['reason'])) {
             throw new Failure('operation_result_unavailable', 409);
         }
         return $result;
+    }
+    if (($result['schema'] ?? null) === 'np-draft-result-v1') {
+        return \NotePress\Drafts\validate_result(
+            json_decode($entry['result_json'], false, 32, JSON_THROW_ON_ERROR),
+            $site, $post_id, $operation_id, $request_hash);
     }
     if (in_array($result['schema'] ?? null, ['np-publication-result-v1', 'np-qualified-publication-result-v1'], true)) {
         return \NotePress\Publication\validate_result($result, $site, $post_id, $operation_id, $request_hash);

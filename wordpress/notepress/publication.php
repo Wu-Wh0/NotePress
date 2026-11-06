@@ -28,7 +28,7 @@ function input($content) {
         'excerpt' => $content->excerpt, 'terms' => $terms];
 }
 
-function require_native_context() {
+function require_native_context($publish = true) {
     global $wpdb, $wp_object_cache, $_wp_suspend_cache_invalidation;
     if (!$wpdb instanceof \NotePress\Storage\TransactionDatabase ||
         !is_object($wp_object_cache) || get_class($wp_object_cache) !== 'WP_Object_Cache' ||
@@ -40,7 +40,7 @@ function require_native_context() {
     if (!$engine || $engine['ENGINE'] !== 'InnoDB') {
         throw new Failure('publication_context_unsupported', 503);
     }
-    if (!current_user_can('publish_posts')) {
+    if ($publish && !current_user_can('publish_posts')) {
         throw new Failure('publication_forbidden', 403);
     }
 }

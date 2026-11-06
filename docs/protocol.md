@@ -1498,6 +1498,64 @@ receipt. Clearing a journal requires a validated original result and the same
 slot lock; inability to read current state cannot manufacture current success.
 New-post creation, taxonomy management and media import/upload are separate.
 
+## Original-operation native draft creation
+
+`POST /notepress/v1/posts` creates one ordinary native draft. It accepts JSON with
+exact keys `schema`, `action`, `site`, `actor`, `post`, `operation_id`, `title`.
+The schema is `np-draft-request-v1`, action is `create-draft`, and post is the
+integer zero, reserved only for this domain. Site/actor must match the current
+core identity; operation IDs use the existing 1–64-character operation grammar.
+Title must be nonblank valid UTF-8 without NUL and at most 1024 bytes, normalized
+to LF. The hash is the existing canonical representation of this complete
+request. There is no additional preparation endpoint or PHP-derived media digest.
+
+Creation uses current post-type `create_posts` permission, not publication
+permission. It fixes the current author, ordinary post type, draft status, empty
+native content/excerpt, no password or parent. Core default taxonomy assignments
+are observed, not a client taxonomy write. The service neither adopts work nor
+creates a public-source association. Existing linked objects must continue
+through their known ID; creating a draft does not migrate or replace that binding.
+
+The existing unique operation row starts with post_id zero. The dedicated
+non-reconnecting InnoDB transaction holds it while core `wp_insert_post()` runs,
+checks the actual native output and current permission authority, and atomically
+commits the assigned ID and result. Exact repeats return the original result;
+changed requests refuse. New target writes and original-result persistence cannot
+commit separately. The supported default-core-cache context and existing core
+hook/side-effect limits apply. A core exception before returning an ID still
+requires full necessary cache cleanup.
+
+`np-draft-result-v1` has exact keys schema, action, site, actor, post,
+operation_id, request_hash, title, initial, write_authorized. Post is the assigned
+positive JavaScript-safe integer. Initial is the complete `np-native-state-v1`
+readback; write_authorized is false. Validation reconstructs the original request
+with post zero and title, checks its hash and the initial snapshot/fingerprint,
+and enforces the fixed creation policy. The result records creation history,
+not current publication eligibility. Later native edits do not replay creation
+or restore the original title. JSON result storage escapes Unicode to avoid
+mixed-column character classification; this does not change decoded content.
+
+`GET /notepress/v1/operations/{operation_id}?request_hash=...` reads only the
+current actor/site's original draft result or refusal. It requires core
+application-password or header-nonce authentication under the existing direct
+request/transport gate, an exact route/method, no GET body, no files, aliases,
+method override or unrelated query parameters. Positive recovery also requires
+current access to the assigned own ordinary post. Deleted/inaccessible targets
+refuse; they never authorize creating another article. The existing selected-ID
+operation reader also recognizes positive draft results after the ID is known.
+
+Only a newly inserted original pending row can settle `np-operation-refusal-v1`
+after rollback to its pre-target savepoint and necessary cleanup. Such a draft
+refusal has action create-draft and post zero; existing selected-post actions
+retain their positive-ID domain. Existing pending rows, disconnect, failed
+rollback/cleanup and uncertain COMMIT cannot become false noncommit proofs.
+Lost positive or negative commit confirmation is resolved by the original lookup.
+Missing results remain unknown. No automatic replacement request is permitted.
+
+Discovery advertises create_draft plus separately versioned draft_request and
+draft_operation_result. This backend slice provides no author creation UI,
+Markdown/body/media upload, import, publication shortcut or Obsidian integration.
+
 ## Current permission authority for controlled writers
 
 The complete-work and retained internal-text writers establish permission
