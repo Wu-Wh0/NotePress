@@ -121,9 +121,16 @@ function update_native($site, $post_id, $content, $before) {
 }
 
 function validate_result($result, $site, $post_id, $operation_id, $hash) {
-    if (!keys_equal($result, ['action', 'actor', 'base', 'content_digest', 'input_base', 'input_operation',
+    $qualified = ($result['schema'] ?? null) === 'np-qualified-publication-result-v1';
+    $fields = ['action', 'actor', 'base', 'content_digest', 'input_base', 'input_operation',
             'link', 'operation_id', 'post', 'render_version', 'request_hash', 'revision', 'schema', 'site',
-            'status', 'writer_epoch']) || $result['schema'] !== 'np-publication-result-v1' ||
+            'status', 'writer_epoch'];
+    if ($qualified) {
+        $fields = array_merge($fields, ['preview_ticket', 'preview_receipt_hash']);
+        sort($fields, SORT_STRING);
+    }
+    if (!keys_equal($result, $fields) ||
+        !in_array($result['schema'], ['np-publication-result-v1', 'np-qualified-publication-result-v1'], true) ||
         $result['action'] !== 'publish-work' || $result['request_hash'] !== $hash ||
         $result['operation_id'] !== $operation_id || $result['status'] !== 'publish' ||
         !is_string($result['input_operation'])) {
@@ -136,6 +143,14 @@ function validate_result($result, $site, $post_id, $operation_id, $hash) {
             throw new Failure('operation_result_unavailable', 409);
         }
     }
+    $original = ['schema' => 'np-work-request-v1', 'action' => 'publish-work', 'site' => $site,
+        'actor' => $input['actor'], 'post' => $post_id, 'operation_id' => $operation_id,
+        'expected_epoch' => $input['writer_epoch'], 'expected_revision' => $input['revision'],
+        'expected_content_digest' => $input['content_digest'], 'base' => $input['base'], 'content' => null];
+    if ($qualified) {
+        $original['schema'] = 'np-qualified-publication-request-v1';
+        $original['preview_receipt'] = \NotePress\Preview\publication_receipt($result, $input);
+    }
     if ($input['revision'] === PHP_INT_MAX || $published['revision'] !== $input['revision'] + 1 ||
         $published['writer_epoch'] !== $input['writer_epoch'] || $result['input_base'] !== $input['base'] ||
         encode($published['content']) !== encode($input['content']) ||
@@ -144,10 +159,7 @@ function validate_result($result, $site, $post_id, $operation_id, $hash) {
         $result['link'] !== ($published['native']->native->permalink ?? null) ||
         ($published['native']->native->post_author ?? null) !== $published['actor'] ||
         ($published['native']->native->ID ?? null) !== $post_id ||
-        request_hash(['schema' => 'np-work-request-v1', 'action' => 'publish-work', 'site' => $site,
-            'actor' => $input['actor'], 'post' => $post_id, 'operation_id' => $operation_id,
-            'expected_epoch' => $input['writer_epoch'], 'expected_revision' => $input['revision'],
-            'expected_content_digest' => $input['content_digest'], 'base' => $input['base'], 'content' => null]) !== $hash) {
+        request_hash($original) !== $hash) {
         throw new Failure('operation_result_unavailable', 409);
     }
     return $result;
@@ -171,7 +183,7 @@ function read_source($site, $post_id, $article, $native) {
         throw new Failure('public_source_unavailable', 409);
     }
     $result = \NotePress\PairedWork\operation_result($entry, $site, $post_id, $pointer['operation_id'], $entry['request_hash']);
-    if ($result['schema'] !== 'np-publication-result-v1' ||
+    if (!in_array($result['schema'], ['np-publication-result-v1', 'np-qualified-publication-result-v1'], true) ||
         encode(\NotePress\Snapshot\meta($post_id, '_notepress_published_operation')) !== encode($record)) {
         throw new Failure('public_source_unavailable', 409);
     }

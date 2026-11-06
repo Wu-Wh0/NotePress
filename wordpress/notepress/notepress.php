@@ -32,6 +32,10 @@ register_activation_hook(__FILE__, static function () {
     if (is_wp_error($result)) {
         wp_die(esc_html($result->get_error_message()));
     }
+    $result = Preview\install_schema();
+    if (is_wp_error($result)) {
+        wp_die(esc_html($result->get_error_message()));
+    }
     $result = Preview\install_key();
     if (is_wp_error($result)) {
         wp_die(esc_html($result->get_error_message()));
@@ -98,7 +102,8 @@ function capabilities() {
             'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1',
             'publication_operation_result' => 'np-publication-result-v1',
             'reconciliation_operation_result' => 'np-reconciliation-result-v1',
-            'preview_qualification' => 'np-preview-v1'],
+            'preview_qualification' => 'np-preview-v1',
+            'qualified_publication_operation_result' => 'np-qualified-publication-result-v1'],
         'internal_renderer' => Render\availability(),
     ];
 }

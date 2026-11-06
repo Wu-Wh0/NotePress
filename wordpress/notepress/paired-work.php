@@ -119,6 +119,18 @@ function keys_equal($value, $expected) {
 }
 
 function request_hash($request) {
+    if (($request['schema'] ?? null) === 'np-qualified-publication-request-v1') {
+        $plain = $request;
+        unset($plain['preview_receipt']);
+        $plain['schema'] = 'np-work-request-v1';
+        request_hash($plain);
+        if ($plain['action'] !== 'publish-work' || !is_string($request['preview_receipt'] ?? null) ||
+            strlen($request['preview_receipt']) > 8192 ||
+            !preg_match('/^np-preview-v1\.[A-Za-z0-9_-]+\.[a-f0-9]{64}$/D', $request['preview_receipt'])) {
+            throw new Failure('invalid_request', 422);
+        }
+        return hash('sha256', \NotePress\Snapshot\canonical((object) $request));
+    }
     if (!keys_equal($request, ['action', 'actor', 'base', 'content', 'expected_content_digest', 'expected_epoch',
             'expected_revision', 'operation_id', 'post', 'schema', 'site']) ||
         $request['schema'] !== 'np-work-request-v1' ||
@@ -409,7 +421,7 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
         throw new Failure('pending', 503);
     }
     $result = json_decode($entry['result_json'], true, 32, JSON_THROW_ON_ERROR);
-    if (($result['schema'] ?? null) === 'np-publication-result-v1') {
+    if (in_array($result['schema'] ?? null, ['np-publication-result-v1', 'np-qualified-publication-result-v1'], true)) {
         return \NotePress\Publication\validate_result($result, $site, $post_id, $operation_id, $request_hash);
     }
     if (($result['schema'] ?? null) === 'np-reconciliation-result-v1') {
@@ -535,6 +547,7 @@ function save_work($request) {
     $cache_ids = [];
     $core_attempted = false;
     $result = null;
+    $qualification = null;
     try {
         $request_hash = request_hash($request);
         if ($request['actor'] !== get_current_user_id()) {
@@ -638,6 +651,9 @@ function save_work($request) {
             } else {
                 if ($publish) {
                     \NotePress\Publication\require_native_context();
+                    if ($request['schema'] === 'np-qualified-publication-request-v1') {
+                        $qualification = \NotePress\Preview\consume_publication($request, $existing, $request_hash);
+                    }
                     $core_attempted = true;
                     $native = \NotePress\Publication\update_native($request['site'], $post_id, $prepared['content'], $native);
                 }
@@ -691,6 +707,11 @@ function save_work($request) {
                     $result += ['input_base' => $existing['base'], 'input_operation' => $existing['operation_id'],
                         'render_version' => $prepared['content']->render_version, 'status' => 'publish',
                         'link' => $native['snapshot']->native->permalink];
+                    if ($qualification) {
+                        $result['schema'] = 'np-qualified-publication-result-v1';
+                        $result += ['preview_ticket' => $qualification['claims']['ticket_id'],
+                            'preview_receipt_hash' => $qualification['receipt_hash']];
+                    }
                 }
                 if ($reconcile) {
                     $result['schema'] = 'np-reconciliation-result-v1';
@@ -714,6 +735,9 @@ function save_work($request) {
                 if (!$source || !$source['current'] || $source['operation'] !== $result) {
                     throw new Failure('write_readback_failed', 500);
                 }
+            }
+            if ($qualification) {
+                \NotePress\Preview\before_commit($qualification);
             }
             $commit_attempted = true;
             sql('COMMIT');

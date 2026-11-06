@@ -127,6 +127,24 @@ function sign($claims, $key) {
     return $message . '.' . hash_hmac('sha256', $message, hex2bin($key['secret']));
 }
 
+function decode_claims($payload) {
+    $bytes = base64_decode(strtr($payload, '-_', '+/'), true);
+    if ($bytes === false || rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=') !== $payload) {
+        throw new Failure('preview_invalid', 422);
+    }
+    $claims = json_decode($bytes, true, 16, JSON_THROW_ON_ERROR);
+    if (!keys_equal($claims, ['actor', 'base', 'configuration_hash', 'configuration_version', 'content_digest',
+            'expires_at', 'formulas_hash', 'html_hash', 'issued_at', 'key_id', 'post', 'render_version',
+            'revision', 'route', 'schema', 'site', 'ticket_id', 'work_operation', 'writer_epoch']) ||
+        encode($claims) !== $bytes || $claims['schema'] !== 'np-preview-claims-v1' ||
+        !is_string($claims['ticket_id']) || !preg_match('/^[a-f0-9]{64}$/D', $claims['ticket_id']) ||
+        !is_int($claims['issued_at']) || !is_int($claims['expires_at']) || $claims['issued_at'] < 1 ||
+        $claims['expires_at'] !== $claims['issued_at'] + LIFETIME) {
+        throw new Failure('preview_invalid', 422);
+    }
+    return $claims;
+}
+
 function issue($request) {
     global $wpdb;
     $previous = $wpdb->suppress_errors(true);
@@ -171,19 +189,8 @@ function verify($request, $receipt) {
         if (!hash_equals(hash_hmac('sha256', $message, hex2bin($key['value']['secret'])), $parts[2])) {
             throw new Failure('preview_invalid', 422);
         }
-        $bytes = base64_decode(strtr($parts[1], '-_', '+/'), true);
-        if ($bytes === false || rtrim(strtr(base64_encode($bytes), '+/', '-_'), '=') !== $parts[1]) {
-            throw new Failure('preview_invalid', 422);
-        }
-        $claims = json_decode($bytes, true, 16, JSON_THROW_ON_ERROR);
-        if (!keys_equal($claims, ['actor', 'base', 'configuration_hash', 'configuration_version', 'content_digest',
-                'expires_at', 'formulas_hash', 'html_hash', 'issued_at', 'key_id', 'post', 'render_version',
-                'revision', 'route', 'schema', 'site', 'ticket_id', 'work_operation', 'writer_epoch']) ||
-            encode($claims) !== $bytes || $claims['schema'] !== 'np-preview-claims-v1' ||
-            $claims['key_id'] !== $key['value']['key_id'] ||
-            !is_string($claims['ticket_id']) || !preg_match('/^[a-f0-9]{64}$/D', $claims['ticket_id']) ||
-            !is_int($claims['issued_at']) || !is_int($claims['expires_at']) || $claims['issued_at'] < 1 ||
-            $claims['issued_at'] > time() || $claims['expires_at'] !== $claims['issued_at'] + LIFETIME ||
+        $claims = decode_claims($parts[1]);
+        if ($claims['key_id'] !== $key['value']['key_id'] || $claims['issued_at'] > time() ||
             time() >= $claims['expires_at']) {
             throw new Failure('preview_invalid', 422);
         }
@@ -209,5 +216,131 @@ function verify($request, $receipt) {
         return $failure instanceof \NotePress\PairedWork\ValidationFailure ? $failure->error : error($failure);
     } finally {
         $wpdb->suppress_errors($previous);
+    }
+}
+
+function tickets_table() {
+    global $wpdb;
+    return $wpdb->prefix . 'notepress_preview_tickets';
+}
+
+function require_tickets_schema() {
+    global $wpdb;
+    $table = tickets_table();
+    $engines = \NotePress\Storage\row($wpdb->prepare("SELECT COUNT(*) AS total FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN (%s,%s)", $table, $wpdb->options));
+    if (!$engines || (int) $engines['total'] !== 2) {
+        throw new Failure('preview_storage_unavailable', 503);
+    }
+    foreach ([[$table, 'PRIMARY', ['ticket_id']], [$table, 'publication_operation', ['actor_id', 'operation_id']],
+        [$wpdb->options, 'option_name', ['option_name']]] as [$name, $index, $columns]) {
+        $rows = \NotePress\Snapshot\rows($wpdb->prepare("SHOW INDEX FROM $name WHERE Key_name=%s", $index));
+        if (array_column($rows, 'Column_name') !== $columns ||
+            array_unique(array_column($rows, 'Non_unique')) !== ['0']) {
+            throw new Failure('preview_schema_mismatch', 503);
+        }
+    }
+    $column = \NotePress\Storage\row("SHOW COLUMNS FROM $table WHERE Field='receipt'");
+    if (!$column || $column['Type'] !== 'varbinary(8192)') {
+        throw new Failure('preview_schema_mismatch', 503);
+    }
+}
+
+function install_schema() {
+    global $wpdb;
+    $previous = $wpdb->suppress_errors(true);
+    try {
+        \NotePress\Storage\require_idle_connection();
+        $table = tickets_table();
+        sql("CREATE TABLE IF NOT EXISTS $table (
+            ticket_id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            site_binding VARCHAR(96) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            actor_id BIGINT UNSIGNED NOT NULL,
+            post_id BIGINT UNSIGNED NOT NULL,
+            operation_id VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            request_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            receipt VARBINARY(8192) NOT NULL,
+            PRIMARY KEY (ticket_id),
+            UNIQUE KEY publication_operation (actor_id,operation_id)
+        ) ENGINE=InnoDB " . $wpdb->get_charset_collate());
+        require_tickets_schema();
+        return true;
+    } catch (\Throwable $failure) {
+        return error($failure);
+    } finally {
+        $wpdb->suppress_errors($previous);
+    }
+}
+
+function consume_publication($request, $work, $hash) {
+    global $wpdb;
+    if (!$wpdb instanceof \NotePress\Storage\TransactionDatabase ||
+        (int) $wpdb->get_var('SELECT @@in_transaction') !== 1) {
+        throw new Failure('preview_transaction_required', 503);
+    }
+    require_tickets_schema();
+    if (sql($wpdb->prepare("SELECT option_name FROM {$wpdb->options} WHERE option_name=%s FOR UPDATE", KEY_OPTION)) !== 1) {
+        throw new Failure('preview_key_unavailable', 503);
+    }
+    $binding = ['schema' => 'np-preview-request-v1', 'site' => $request['site'], 'actor' => $request['actor'],
+        'post' => $request['post'], 'writer_epoch' => $work['writer_epoch'], 'revision' => $work['revision'],
+        'work_operation' => $work['operation_id'], 'base' => $request['base'],
+        'content_digest' => $request['expected_content_digest']];
+    $verified = checked(verify($binding, $request['preview_receipt']));
+    $table = tickets_table();
+    $ticket = $verified['claims']['ticket_id'];
+    if (\NotePress\Storage\row($wpdb->prepare("SELECT ticket_id FROM $table WHERE ticket_id=%s FOR UPDATE", $ticket))) {
+        throw new Failure('preview_ticket_used', 409);
+    }
+    sql($wpdb->prepare("INSERT INTO $table (ticket_id,site_binding,actor_id,post_id,operation_id,request_hash,receipt)
+        VALUES (%s,%s,%d,%d,%s,%s,%s)", $ticket, $request['site'], $request['actor'], $request['post'],
+        $request['operation_id'], $hash, $request['preview_receipt']));
+    return $verified;
+}
+
+function publication_receipt($result, $input) {
+    global $wpdb;
+    require_tickets_schema();
+    if (!is_string($result['preview_ticket']) || !preg_match('/^[a-f0-9]{64}$/D', $result['preview_ticket']) ||
+        !is_string($result['preview_receipt_hash']) || !preg_match('/^[a-f0-9]{64}$/D', $result['preview_receipt_hash'])) {
+        throw new Failure('operation_result_unavailable', 409);
+    }
+    $stored = \NotePress\Storage\row($wpdb->prepare("SELECT * FROM " . tickets_table() . " WHERE ticket_id=%s",
+        $result['preview_ticket']));
+    if (!$stored || $stored['ticket_id'] !== $result['preview_ticket'] ||
+        $stored['site_binding'] !== $input['site'] ||
+        \NotePress\Snapshot\integer($stored['actor_id']) !== $input['actor'] ||
+        \NotePress\Snapshot\integer($stored['post_id']) !== $input['post'] ||
+        $stored['operation_id'] !== $result['operation_id'] || $stored['request_hash'] !== $result['request_hash'] ||
+        !is_string($stored['receipt']) || strlen($stored['receipt']) > 8192 ||
+        !preg_match('/^np-preview-v1\.([A-Za-z0-9_-]+)\.([a-f0-9]{64})$/D', $stored['receipt'], $parts) ||
+        hash('sha256', $stored['receipt']) !== $result['preview_receipt_hash']) {
+        throw new Failure('operation_result_unavailable', 409);
+    }
+    $claims = decode_claims($parts[1]);
+    foreach (['site', 'actor', 'post', 'writer_epoch', 'revision', 'base', 'content_digest'] as $field) {
+        if ($claims[$field] !== $input[$field]) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+    }
+    if ($claims['ticket_id'] !== $stored['ticket_id'] || $claims['work_operation'] !== $input['operation_id'] ||
+        !is_string($claims['key_id']) || !preg_match('/^[a-f0-9]{32}$/D', $claims['key_id']) ||
+        $claims['html_hash'] !== hash('sha256', $input['content']->html) ||
+        $claims['formulas_hash'] !== hash('sha256', encode($input['content']->formulas)) ||
+        $claims['render_version'] !== $input['content']->render_version ||
+        !is_string($claims['configuration_version']) || $claims['configuration_version'] !== 'np-preview-display-v1' ||
+        !is_string($claims['configuration_hash']) || !preg_match('/^[a-f0-9]{64}$/D', $claims['configuration_hash']) ||
+        $claims['route'] !== '/notepress/v1/posts/' . $input['post'] . '/publish') {
+        throw new Failure('operation_result_unavailable', 409);
+    }
+    return $stored['receipt'];
+}
+
+function before_commit($qualification) {
+    if (time() >= $qualification['claims']['expires_at']) {
+        throw new Failure('preview_expired', 409);
+    }
+    if (!current_user_can('publish_posts') || !current_user_can('publish_post', $qualification['claims']['post'])) {
+        throw new Failure('preview_forbidden', 403);
     }
 }

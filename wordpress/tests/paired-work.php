@@ -27,17 +27,28 @@ function refusal($value, $code, $status = 409) {
         $value->get_error_data()['status'] === $status, 'typed_refusal_' . $code);
 }
 
+if (($argv[1] ?? '') === 'preview-rotation-worker') {
+    $job = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+    wp_set_current_user($job['actor']);
+    verify(wp_get_current_user()->user_login === $job['run'] . '-keyadmin' &&
+        current_user_can('manage_options'), 'owned_synthetic_rotation_administrator');
+    $started = microtime(true);
+    $result = \NotePress\Preview\rotate_key();
+    echo wp_json_encode(['started' => $started, 'finished' => microtime(true),
+        'rotated' => !is_wp_error($result)]) . "\n";
+    exit;
+}
 if (($argv[1] ?? '') === 'worker') {
     $job = json_decode(stream_get_contents(STDIN), true, 32, JSON_THROW_ON_ERROR);
     wp_set_current_user($job['request']['actor']);
     verify(get_post_meta($job['request']['post'], '_notepress_test_run', true) === $job['run'], 'child_owned_fixture');
     if ($job['hold']) {
-        $hold = static function ($query) {
+        $hold = static function ($query) use ($job) {
             if (str_starts_with($query, 'INSERT INTO ' . tables()['versions']) ||
                 str_starts_with($query, "UPDATE " . tables()['articles'] . " SET state='released'")) {
                 echo "READY\n";
                 flush();
-                usleep(800000);
+                usleep(($job['key_wait'] ?? false) ? 2000000 : 800000);
             }
             return $query;
         };
@@ -158,6 +169,10 @@ if (($argv[1] ?? '') === 'reconciliation') {
 }
 if (($argv[1] ?? '') === 'preview') {
     require __DIR__ . '/preview.php';
+    exit;
+}
+if (($argv[1] ?? '') === 'qualified-publication') {
+    require __DIR__ . '/qualified-publication.php';
     exit;
 }
 if (($argv[1] ?? '') === 'owner-epoch') {
