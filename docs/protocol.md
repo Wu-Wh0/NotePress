@@ -10,7 +10,148 @@ passwords over HTTPS. The plugin neither implements authentication nor relaxes
 core transport requirements. Anonymous requests return 401; authenticated users
 without `edit_posts` return 403. Each article additionally requires current
 ownership and underlying core `edit_post` capabilities. Contributors are not granted published-post rights.
-Only ordinary `post` objects in `draft` or `publish` without a password are in scope.
+Only ordinary `post` objects in `draft` or `publish` without a password are in scope
+for content access. The metadata-only original-operation control below deliberately
+does not require current access to the article.
+
+## Original existing-post operation control
+
+Discovery requires `features.operation_end=true`, `features.operation_status=true`,
+`versions.operation_end_request=np-operation-end-request-v1` and
+`versions.operation_terminal=np-operation-terminal-v1`. Cold terminal recovery
+independently reads core `users/me?context=edit`, requires a positive safe-integer
+actor and primitive `edit_posts=true`, and verifies the configured HTTPS home,
+site/actor binding, candidate protocol and these terminal feature/version slots.
+It does not require `publish_posts`, `upload_files`, a renderer or unrelated write
+features to confirm historical metadata. Its separate cached identity cannot
+satisfy ordinary discovery: content/write methods retain the existing native
+publish/upload capability checks and full paired service/renderer checks.
+Identity changes across either probe are refused; there is no fallback.
+
+`POST /notepress/v1/posts/{id}/operation-end` accepts exactly
+`schema=np-operation-end-request-v1`, `site`, `actor`, `post`, `action`,
+`operation_id`, `request_hash`. Identity fields keep their primitive JSON types:
+actor/post are positive safe integers, operation/action/hash/site are strings.
+The post must equal the exact URL ID; site/actor must equal the authenticated
+binding. Hash is the original lowercase SHA-256, never a hash of the end request.
+Actions are only `adopt-work`, `save-work`, `reconcile-work`, `release-work`,
+`publish-work`. Creation and media retain their dedicated protocols.
+
+`GET /notepress/v1/posts/{id}/operation-status` accepts only
+`operation_id`, `request_hash`, `action` query fields, plus core `rest_route`.
+It derives site/actor from the current authenticated identity and creates nothing.
+Both routes enforce the existing direct core application-password or header-nonce
+authentication and HTTPS/local boundary, exact original method/request/URL,
+no method override, no form/file inputs, no GET body and private no-store responses.
+POST requires JSON and permits only core `rest_route` in its query.
+
+Both return exactly nine fields: `schema=np-operation-terminal-v1`, `site`,
+`actor`, `post`, `action`, `operation_id`, `request_hash`, `outcome`, `result_schema`.
+The server fully verifies the immutable historical result before projection:
+
+| Action | Committed result_schema |
+| --- | --- |
+| adopt-work, save-work | np-work-result-v1 |
+| reconcile-work | np-reconciliation-result-v1 |
+| release-work | np-owner-result-v1 |
+| publish-work | np-publication-result-v1 or np-qualified-publication-result-v1 |
+
+`not-committed` accepts only `np-operation-refusal-v1`. No body, title, source,
+native snapshot, digest, URL, attachment or new result hash is returned. This
+proves only the original historical outcome, not a current pointer, read
+eligibility, publication eligibility or common checkpoint.
+
+Current core authentication and `edit_posts` remain required. Current article
+visibility/ownership/status are not prerequisites for the original actor's
+metadata, including after trash, deletion, transfer or password protection.
+Other actors' namespaces and all existing content/full-result permissions remain
+unchanged. Complete loss of editing capability still blocks this API.
+
+POST uses the existing `(actor_id, operation_id)` unique row on a dedicated
+nonreconnecting connection with READ COMMITTED and a three-second InnoDB lock
+wait. Only a row actually inserted by this call can become a complete refusal
+with `reason=author_ended_operation`, in that same transaction. A delayed writer
+then observes the original refusal before effects. Matching complete results win
+unchanged. Every preexisting noncomplete row remains unresolved, even without a
+live lock, because media filesystem effects may exist. Wrong tuples, unsupported
+schemas and damaged version/ticket history refuse without altering existing rows.
+After locking the operation, POST locks fresh database permission authority and
+compares it with the current user/role objects, explicitly checks `edit_posts`,
+then repeats both checks before COMMIT. Cache or identity mismatch refuses;
+it never refreshes authority and continues the old intent.
+
+A successful POST requires exact readback after COMMIT using the original
+connection. Lock timeout, lost connection, uncertain COMMIT, rollback/cleanup
+failure, missing row, forbidden read or malformed response never prove
+`not-committed`. After an uncertain POST, query only the original status; do not
+automatically repeat ending, replay the original write or allocate another ID.
+Client methods are `endOperation(request)` and
+`getOperationStatus(post, operationId, originalHash, action)`; they validate all
+nine fields and the action/schema/outcome pairing. A dispatched end with any
+unverified response remains `indeterminate=true`.
+
+This dependency does not change the dormant paired journal, acknowledge a local
+slot, advance a checkpoint or enable host buttons. Host integration must explicitly
+acknowledge terminal metadata, retain the previous checkpoint and require explicit
+realignment when the full accepted content is unavailable.
+
+Focused shared integration entry:
+`NOTEPRESS_TEST_ONLY=1 WP_ROOT=<isolated-root> php wordpress/tests/paired-work.php operation-terminal`.
+It follows the existing guarded synthetic fixture runner, requires newly created
+actors (no `NOTEPRESS_HTTP_ACTOR`), retains fixtures, and uses actual child PHP
+processes for row-lock competition. The end-first and original-writer-rollback
+cases require the lock holder to observe the contender's actual original-key
+INSERT in the database process list before releasing its lock; missing overlap
+or observation failure fails outside the product's catch. Disconnect and rollback
+faults independently record verified connection ownership, successful KILL and
+arrival at the rollback fault branch, with setup failures checked outside the
+product catch. It covers absence/fences, delayed writers,
+complete results, persistent pending and incompatible collisions, damaged history,
+object loss, permission drift/revocation, SQL/rollback/connection/COMMIT/readback
+faults and three-second lock timeout recovery. It is an internal WordPress/database
+test; authenticated HTTP and native host acceptance are separate.
+
+The test's child collector drains stdout/stderr without blocking. Its monotonic
+I/O deadline is 12 seconds from process creation, including READY; it is checked
+while pumping I/O and cannot interrupt synchronous PHP or database calls.
+Before the parent's actual original-operation INSERT, a test-only query hook
+sets and reads back `SESSION innodb_lock_wait_timeout` on that exact dedicated
+transaction connection, verifies its connection ID differs from the original
+connection, and caps each InnoDB lock wait at three seconds or less than the
+remaining I/O budget minus one second. Insufficient remaining budget refuses
+the INSERT. No product writer or global database setting changes. The session
+ends when the product closes its dedicated connection. This bounds that
+database lock wait, not arbitrary synchronous PHP, network I/O or total runtime.
+`parent_wait_proofs` records the actual connection, original INSERT attempt,
+read-back limit and remaining budget; setup failures are checked outside the
+product catch.
+
+READY failure, I/O timeout and exceptions in the parent test reclaim only the
+exact child resource created by that test in finally. Once control returns to
+cleanup, it allows at most two seconds to confirm exit after termination;
+`proc_close` is called only after exit is confirmed. `child_cleanup` records
+PID, exit confirmation, closed pipes, termination and actual exit/close codes.
+An unconfirmed exit fails the test. These I/O, lock-wait and cleanup limits are
+separate guarantees, not a preemptive 12-second whole-process deadline.
+
+Focused collector checks use the same isolated fixture runner:
+`NOTEPRESS_TEST_ONLY=1 WP_ROOT=<isolated-root> NOTEPRESS_TERMINAL_CHILD_CHECK=all php wordpress/tests/paired-work.php operation-terminal`.
+Select `success`, `ready-failure`, `hang`, `parent-exception` or `parent-lock-wait`
+instead of `all` to run one case. These use a five-second I/O deadline plus the
+same separate cleanup limit. `parent-lock-wait` leaves the child holding the
+original operation row while the parent actually calls `save_work(..., true)`
+on the same operation/hash. It requires a read-back one-second session limit,
+database diagnostic code 1205 and a measured wait of 0.75–2.5 seconds before
+finally reclaims the child. Timeout diagnostics are collected before another
+statement can replace them. The original work must remain unchanged.
+Negative cases require the exact expected failure, confirmed child exit,
+closed pipes and process handle, absence of the uncommitted row, and successful
+ending of that same key after reclamation. The `process_cases` output contains
+each case's actual cleanup proof and `parent_wait_proofs` contains database
+wait evidence; an expected failure without reclamation cannot pass. All
+synthetic fixtures remain in the isolated database.
+
+## Basic article reads
 
 | GET route | Response |
 | --- | --- |

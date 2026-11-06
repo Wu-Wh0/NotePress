@@ -20,11 +20,13 @@ const ROUTES = [
     'publish' => ['POST' => 'write_work'],
     'media' => ['POST' => 'upload_media'],
     'media-abandon' => ['POST' => 'abandon_media'],
+    'operation-end' => ['POST' => 'end_operation'],
+    'operation-status' => ['GET' => 'operation_status'],
 ];
 
 function selected_route($route) {
     return is_string($route) &&
-        preg_match('~\A/notepress/v1/(?:posts/?|posts/[1-9][0-9]*/(?:work|preview|prepare|adopt|reconcile|release|publish|media|media-abandon)/?|posts/[1-9][0-9]*/operations/[A-Za-z0-9._:-]{1,64}/?|operations/[A-Za-z0-9._:-]{1,64}/?)\z~i', $route);
+        preg_match('~\A/notepress/v1/(?:posts/?|posts/[1-9][0-9]*/(?:work|preview|prepare|adopt|reconcile|release|publish|media|media-abandon|operation-end|operation-status)/?|posts/[1-9][0-9]*/operations/[A-Za-z0-9._:-]{1,64}/?|operations/[A-Za-z0-9._:-]{1,64}/?)\z~i', $route);
 }
 
 function no_store() {
@@ -54,12 +56,19 @@ function permission($request) {
     $selected = isset(ROUTES[$operation][$request->get_method()]) &&
         (string) $post_id === ($route['id'] ?? null) &&
         $request->get_route() === '/notepress/v1/posts/' . $post_id . '/' . $operation;
+    if (in_array($operation, ['operation-end', 'operation-status'], true) &&
+        (!keys_equal($route, ['id']) || $post_id < 1 || $post_id > 9007199254740991)) {
+        $selected = false;
+    }
+    $allowed_query = $selected && $operation === 'operation-status' ?
+        ['rest_route', 'operation_id', 'request_hash', 'action'] :
+        ($creation_result ? ['rest_route', 'request_hash'] : ['rest_route']);
     if ((!$create && !$creation_result && !$selected) ||
         $notepress_preview_primary_request !== $request ||
         ($wp->query_vars['rest_route'] ?? null) !== $request->get_route() ||
         ($_SERVER['REQUEST_METHOD'] ?? '') !== $request->get_method() ||
         isset($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE']) ||
-        array_diff(array_keys($request->get_query_params()), $creation_result ? ['rest_route', 'request_hash'] : ['rest_route']) ||
+        array_diff(array_keys($request->get_query_params()), $allowed_query) ||
         $request->get_body_params() || $request->get_file_params()) {
         return new \WP_Error('notepress_http_binding', 'A direct bound request is required.', ['status' => 400]);
     }
@@ -77,6 +86,24 @@ function permission($request) {
 function read_work($request) {
     return \NotePress\PairedWork\read_work(\NotePress\site_binding()['id'],
         (int) $request->get_url_params()['id']);
+}
+
+function end_operation($request) {
+    try {
+        return \NotePress\PairedWork\end_operation(work_input($request));
+    } catch (\Throwable $failure) {
+        return \NotePress\Storage\error($failure);
+    }
+}
+
+function operation_status($request) {
+    $query = $request->get_query_params();
+    return \NotePress\PairedWork\read_terminal([
+        'schema' => 'np-operation-end-request-v1', 'site' => \NotePress\site_binding()['id'],
+        'actor' => get_current_user_id(), 'post' => (int) $request->get_url_params()['id'],
+        'action' => $query['action'] ?? null, 'operation_id' => $query['operation_id'] ?? null,
+        'request_hash' => $query['request_hash'] ?? null,
+    ]);
 }
 
 function create_draft($request) {

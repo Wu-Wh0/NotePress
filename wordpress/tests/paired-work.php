@@ -82,7 +82,12 @@ if (($argv[1] ?? '') === 'preview-key-cas') {
     exit;
 }
 
-if (in_array($argv[1] ?? '', ['permissions', 'permissions-context', 'permission-meta-key', 'http-writer',
+if (($argv[1] ?? '') === 'operation-terminal-worker') {
+    require __DIR__ . '/operation-terminal.php';
+    exit;
+}
+
+if (in_array($argv[1] ?? '', ['operation-terminal', 'permissions', 'permissions-context', 'permission-meta-key', 'http-writer',
     'author-editor', 'author-refusal', 'author-editor-fixture'], true) && getenv('NOTEPRESS_HTTP_ACTOR')) {
     throw new \RuntimeException('TESTONLY permission cases require newly generated actors');
 }
@@ -180,6 +185,10 @@ $state = static function () use ($wpdb, $posts, $images, $actors, $paths, $term_
     verify($wpdb->last_error === '', 'fixture_state_read');
     return hash('sha256', serialize($data));
 };
+if (($argv[1] ?? '') === 'operation-terminal') {
+    require __DIR__ . '/operation-terminal.php';
+    exit;
+}
 if (in_array($argv[1] ?? '', ['media-guards', 'media-reentry'], true)) {
     require __DIR__ . '/media-guards.php';
     exit;

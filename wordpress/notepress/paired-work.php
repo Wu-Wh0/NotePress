@@ -513,6 +513,159 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
     return $result;
 }
 
+const TERMINAL_RESULTS = [
+    'adopt-work' => ['np-work-result-v1'],
+    'save-work' => ['np-work-result-v1'],
+    'reconcile-work' => ['np-reconciliation-result-v1'],
+    'release-work' => ['np-owner-result-v1'],
+    'publish-work' => ['np-publication-result-v1', 'np-qualified-publication-result-v1'],
+];
+
+function terminal_input($request) {
+    if (!keys_equal($request, ['action', 'actor', 'operation_id', 'post', 'request_hash', 'schema', 'site']) ||
+        $request['schema'] !== 'np-operation-end-request-v1' ||
+        !is_string($request['action']) || !isset(TERMINAL_RESULTS[$request['action']]) ||
+        !is_string($request['site']) || $request['site'] !== \NotePress\site_binding()['id'] ||
+        !is_int($request['actor']) || $request['actor'] < 1 || $request['actor'] > 9007199254740991 ||
+        $request['actor'] !== get_current_user_id() ||
+        !is_int($request['post']) || $request['post'] < 1 || $request['post'] > 9007199254740991 ||
+        !is_string($request['operation_id']) || !preg_match('/\A[A-Za-z0-9._:-]{1,64}\z/', $request['operation_id']) ||
+        !is_string($request['request_hash']) || !preg_match('/\A[a-f0-9]{64}\z/', $request['request_hash'])) {
+        throw new Failure('invalid_request', 422);
+    }
+    checked(\NotePress\authenticate());
+}
+
+function terminal_result($entry, $request) {
+    $result = operation_result($entry, $request['site'], $request['post'],
+        $request['operation_id'], $request['request_hash']);
+    if (($result['action'] ?? null) !== $request['action'] ||
+        ($result['schema'] !== 'np-operation-refusal-v1' &&
+            !in_array($result['schema'], TERMINAL_RESULTS[$request['action']], true))) {
+        throw new Failure('operation_schema_unsupported', 409);
+    }
+    return ['schema' => 'np-operation-terminal-v1', 'site' => $request['site'],
+        'actor' => $request['actor'], 'post' => $request['post'], 'action' => $request['action'],
+        'operation_id' => $request['operation_id'], 'request_hash' => $request['request_hash'],
+        'outcome' => $result['schema'] === 'np-operation-refusal-v1' ? 'not-committed' : 'committed',
+        'result_schema' => $result['schema']];
+}
+
+function read_terminal($request) {
+    global $wpdb;
+    try {
+        terminal_input($request);
+        require_schema();
+        $table = \NotePress\Storage\table();
+        return terminal_result(row($wpdb->prepare(
+            "SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s",
+            $request['actor'], $request['operation_id'])), $request);
+    } catch (ValidationFailure $failure) {
+        return $failure->error;
+    } catch (\Throwable $failure) {
+        return error($failure);
+    }
+}
+
+function end_operation($request) {
+    global $wpdb;
+    $original = $wpdb;
+    $previous = $original->suppress_errors(true);
+    $scoped = null;
+    $transaction = false;
+    $commit_attempted = false;
+    $result = null;
+    try {
+        terminal_input($request);
+        \NotePress\Storage\require_idle_connection();
+        if (get_class($original) !== 'wpdb' || is_multisite()) {
+            throw new Failure('database_transport_unsupported', 503);
+        }
+        $scoped = new \NotePress\Storage\TransactionDatabase(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+        $scoped->hide_errors();
+        $scoped->suppress_errors(true);
+        if (!$scoped->ready || is_wp_error($scoped->set_prefix($original->prefix))) {
+            throw new Failure('storage_unavailable', 503);
+        }
+        $wpdb = $scoped;
+        require_schema();
+        sql('SET SESSION innodb_lock_wait_timeout=3');
+        sql('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        sql('START TRANSACTION');
+        $transaction = true;
+        $table = \NotePress\Storage\table();
+        $inserted = sql($wpdb->prepare(
+            "INSERT IGNORE INTO $table (actor_id,operation_id,site_binding,post_id,request_hash,state)
+            VALUES (%d,%s,%s,%d,%s,'pending')", $request['actor'], $request['operation_id'],
+            $request['site'], $request['post'], $request['request_hash'])) === 1;
+        $entry = row($wpdb->prepare("SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s FOR UPDATE",
+            $request['actor'], $request['operation_id']));
+        $permissions = \NotePress\Storage\require_current_permissions();
+        if (!current_user_can('edit_posts')) {
+            throw new Failure('binding_forbidden', 403);
+        }
+        \NotePress\Storage\require_operation_request($entry, $request['request_hash']);
+        if (!$entry || $entry['site_binding'] !== $request['site'] ||
+            (int) $entry['post_id'] !== $request['post'] ||
+            (int) $entry['actor_id'] !== $request['actor'] || $entry['operation_id'] !== $request['operation_id']) {
+            throw new Failure('operation_binding_conflict', 409);
+        }
+        if ($inserted) {
+            if ($entry['state'] !== 'pending' || $entry['result_json'] !== null) {
+                throw new Failure('operation_result_unavailable', 409);
+            }
+            $proof = $request;
+            $proof['schema'] = 'np-operation-refusal-v1';
+            $proof['outcome'] = 'not-committed';
+            $proof['reason'] = 'author_ended_operation';
+            if (sql($wpdb->prepare(
+                "UPDATE $table SET state='complete',result_json=%s WHERE actor_id=%d AND operation_id=%s AND state='pending'",
+                encode($proof), $request['actor'], $request['operation_id'])) !== 1) {
+                throw new Failure('operation_result_unavailable', 409);
+            }
+            $entry = row($wpdb->prepare("SELECT * FROM $table WHERE actor_id=%d AND operation_id=%s",
+                $request['actor'], $request['operation_id']));
+        }
+        $result = terminal_result($entry, $request);
+        \NotePress\Storage\require_current_permissions($permissions);
+        if (!current_user_can('edit_posts')) {
+            throw new Failure('binding_forbidden', 403);
+        }
+        $commit_attempted = true;
+        sql('COMMIT');
+        $transaction = false;
+    } catch (\Throwable $failure) {
+        if ($transaction) {
+            try {
+                if ($wpdb->query('ROLLBACK') === false) {
+                    $commit_attempted = true;
+                }
+            } catch (\Throwable $rollback_failure) {
+                $commit_attempted = true;
+            }
+        }
+        $result = $commit_attempted ? error(new Failure('pending', 503)) :
+            ($failure instanceof ValidationFailure ? $failure->error : error($failure));
+    } finally {
+        $wpdb = $original;
+        try {
+            if ($scoped && $scoped->ready && !$scoped->close()) {
+                $result = error(new Failure('pending', 503));
+            }
+        } catch (\Throwable $close_failure) {
+            $result = error(new Failure('pending', 503));
+        }
+        $original->suppress_errors($previous);
+    }
+    if (!is_wp_error($result)) {
+        $readback = read_terminal($request);
+        if (is_wp_error($readback) || $readback !== $result) {
+            return error(new Failure('pending', 503));
+        }
+    }
+    return $result;
+}
+
 function read_operation($site, $post_id, $operation_id, $request_hash) {
     global $wpdb;
     try {

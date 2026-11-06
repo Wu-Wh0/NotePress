@@ -97,6 +97,7 @@ function capabilities() {
         'actor' => get_current_user_id(),
         'features' => [
             'list_posts' => true, 'read_post' => true, 'check_post_changes' => true, 'operation_read' => true,
+            'operation_end' => true, 'operation_status' => true,
             'trusted_markdown' => false,
             'work_read' => true, 'prepare_work' => true, 'adopt_work' => true, 'save_work' => true,
             'reconcile_work' => true, 'release_work' => true, 'create_draft' => true, 'import' => false,
@@ -106,6 +107,8 @@ function capabilities() {
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
             'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1',
             'operation_refusal_result' => 'np-operation-refusal-v1',
+            'operation_end_request' => 'np-operation-end-request-v1',
+            'operation_terminal' => 'np-operation-terminal-v1',
             'draft_request' => 'np-draft-request-v1', 'draft_operation_result' => 'np-draft-result-v1',
             'media_upload_request' => 'np-media-upload-request-v1',
             'media_upload_result' => 'np-media-upload-result-v1',
