@@ -1763,3 +1763,50 @@ unknown outcome, never a rollback receipt or an automatic retry.
 This transport module does not switch the existing desktop host, migrate
 associations or journals, import notes, or grant preview/publication eligibility.
 Those workflows require their own explicit state transitions and acceptance.
+
+### Desktop paired operation journal
+
+The paired desktop journal uses a separate `np-desktop-journal-v1` metadata
+file for each exact site ID and actor, within the Vault's plugin journal
+directory. Legacy journal files and hashes are not migrated into a shared
+baseline. The envelope has `schema`, `site`, `actor`, monotonic local
+`generation`, and `slot`. A null slot permits a new explicitly authorized intent.
+
+An occupied slot has `state`, `intent`, and `receipt`. Its intent contains only
+`action`, `post`, `operation_id`, `request_hash`, hashed `note_id`, and
+`local_representation_hash`. No source, request body, title, credentials or raw
+Vault path is stored. The caller must await durable reservation before sending
+the original paired write; a pending or confirmed slot cannot be replaced by
+another note or operation.
+
+`withLock` holds an exclusive Web Lock for the canonical local directory,
+site and actor across the caller's operation. Contention refuses immediately.
+Lease calls serialize, and every started asynchronous call drains before lock
+release, even when the caller omits an await or throws. Further calls after the
+callback settles refuse. Missing Web Locks disables mutation. Files use an
+exclusive same-directory temporary file, fsync, prior-byte recheck, atomic
+rename and exact readback; unsafe directories/files, corruption or incompatible
+schemas refuse. The lock covers one Obsidian application profile, not separate
+profiles, machines or synchronized copies.
+
+Recovery freshly verifies the configured identity and performs only the original
+operation GET, or the original global creation GET for post zero. There is no
+write/replay method in this journal. Missing results, errors and mismatched
+bindings remain pending. Results must match the action-specific current result
+schema. Successful creation returns a positive post ID; a not-committed creation
+keeps post zero. An abandoned upload retains its original upload intent while
+accepting only the original operation's `np-media-abandoned-result-v1` with
+`action=abandon-upload`, null attachment and `files_may_remain=true`.
+
+A confirmed receipt contains only `schema`, actual `post`, `outcome`
+(`committed`, `not-committed`, or `abandoned`) and the SHA-256 of the verified
+result's JSON encoding. The complete result is returned transiently, not stored.
+It is a historical result, not current work or preview qualification. The caller
+must finish and verify its checkpoint/association before acknowledging the exact
+confirmed-envelope digest. Acknowledgement writes a null slot with a new local
+generation. It cannot clear a pending or changed record.
+
+This module remains a dormant host prerequisite. It does not implement common
+baselines, selected-note association, remote import, source conversion or a host
+writer. Actual multiple-window integration, lifecycle recovery and author UI
+still require separate acceptance.
