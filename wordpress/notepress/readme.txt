@@ -80,7 +80,13 @@ save, reconcile or release work, and publish only with a bound preview receipt.
 They reuse the same transaction, current permission authority and exact operation
 results. Preparation never changes the caller's base/epoch/revision/operation
 or grants permission; uncertainty requires checking the original operation.
-There are no post-creation, import or media-upload APIs. An internal development
+The controlled native-draft API creates one empty native draft for a fixed
+original operation and title. It does not adopt work or publish. Original result
+recovery works before the caller knows the assigned article ID, including a
+durable original noncommit after confirmed rollback. Missing or uncertain results
+never authorize a replacement create. Current creation permission is sufficient;
+publishing permission is not required. The author creation UI remains separate.
+There are no import or media-upload APIs. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no
 REST/UI/export access. Internal baselines are not complete fingerprints.
