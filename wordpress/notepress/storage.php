@@ -163,6 +163,65 @@ function encode($value) {
     return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 }
 
+function require_current_permissions($expected = null) {
+    global $wpdb, $wp_user_roles;
+    $user = wp_get_current_user();
+    $roles = wp_roles();
+    $site = get_current_blog_id();
+    $prefix = $wpdb->get_blog_prefix($site);
+    if ($expected !== null && ($user->ID !== $expected['actor'] || $site !== $expected['site'])) {
+        throw new Failure('permission_authority_changed', 409);
+    }
+    if (!$wpdb instanceof TransactionDatabase || is_multisite() ||
+        (int) $wpdb->get_var('SELECT @@in_transaction') !== 1 ||
+        get_class($user) !== 'WP_User' || get_class($roles) !== 'WP_Roles' ||
+        !empty($wp_user_roles) || !$roles->use_db || !$user->ID ||
+        $user->get_site_id() !== $site || $roles->get_site_id() !== $site ||
+        $user->cap_key !== $prefix . 'capabilities' || $roles->role_key !== $prefix . 'user_roles') {
+        throw new Failure('permission_context_unsupported', 503);
+    }
+    $engines = row($wpdb->prepare("SELECT COUNT(*) AS total FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' AND TABLE_NAME IN (%s,%s,%s)",
+        $wpdb->options, $wpdb->users, $wpdb->usermeta));
+    if (!$engines || (int) $engines['total'] !== 3) {
+        throw new Failure('permission_authority_unavailable', 503);
+    }
+    $definition = \NotePress\Snapshot\rows($wpdb->prepare(
+        "SELECT option_id,option_value FROM {$wpdb->options} WHERE option_name=%s LIMIT 2 FOR UPDATE", $roles->role_key));
+    $actor = row($wpdb->prepare("SELECT ID FROM {$wpdb->users} WHERE ID=%d FOR UPDATE", $user->ID));
+    $capabilities = \NotePress\Snapshot\rows($wpdb->prepare(
+        "SELECT umeta_id,meta_key,meta_value FROM {$wpdb->usermeta} WHERE user_id=%d AND meta_key=%s ORDER BY umeta_id LIMIT 2 FOR UPDATE",
+        $user->ID, $user->cap_key));
+    if (!$actor || count($definition) !== 1 || count($capabilities) !== 1 ||
+        $capabilities[0]['meta_key'] !== $user->cap_key ||
+        strlen($definition[0]['option_value']) > 262144 || strlen($capabilities[0]['meta_value']) > 65536) {
+        throw new Failure('permission_authority_unavailable', 409);
+    }
+    $snapshot = ['actor' => $user->ID, 'site' => $site, 'cap_key' => $user->cap_key,
+        'definition' => $definition[0], 'capabilities' => $capabilities[0]];
+    $definitions = maybe_unserialize($definition[0]['option_value']);
+    $caps = maybe_unserialize($capabilities[0]['meta_value']);
+    if (($expected !== null && $snapshot !== $expected) ||
+        !is_array($definitions) || count($definitions) > 128 || !is_array($caps) ||
+        $definitions !== $roles->roles || $caps !== $user->caps) {
+        throw new Failure('permission_authority_changed', 409);
+    }
+    foreach ($definitions as $name => $definition) {
+        $role = $roles->get_role($name);
+        if (!is_array($definition) || !is_array($definition['capabilities'] ?? null) ||
+            !$role || get_class($role) !== 'WP_Role' || $role->capabilities !== $definition['capabilities']) {
+            throw new Failure('permission_authority_changed', 409);
+        }
+    }
+    $fresh = clone $user;
+    $fresh->get_role_caps();
+    if (array_diff($fresh->roles, array_keys($definitions)) ||
+        $fresh->roles !== $user->roles || $fresh->allcaps !== $user->allcaps) {
+        throw new Failure('permission_authority_changed', 409);
+    }
+    return $snapshot;
+}
+
 function authorize($site, $post) {
     if (!is_string($site) || $site !== \NotePress\site_binding()['id'] || !get_current_user_id() ||
         !$post || $post['post_type'] !== 'post' || !in_array($post['post_status'], ['draft', 'publish'], true) ||
@@ -357,6 +416,7 @@ function save_work($request) {
         $post_id = $request['post'];
         $cache_ids[] = $post_id;
         $post = row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d FOR UPDATE", $post_id));
+        $permissions = require_current_permissions();
         authorize($request['site'], $post);
         if ($entry['state'] === 'complete') {
             $result = operation_result($entry, $request['site'], $post_id, $request_hash);
@@ -403,6 +463,8 @@ function save_work($request) {
             if (operation_result($recorded, $request['site'], $post_id, $request_hash) !== $result) {
                 throw new Failure('write_readback_failed', 500);
             }
+            require_current_permissions($permissions);
+            authorize($request['site'], row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $post_id)));
             $commit_attempted = true;
             sql('COMMIT');
             $transaction = false;

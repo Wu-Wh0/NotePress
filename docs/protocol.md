@@ -1371,3 +1371,42 @@ document domains. Core authentication may update its own usage/session state;
 read-only protection here covers article/work/version/index/operation/ticket
 and media business state. This candidate still requires actual HTTP and
 browser acceptance; it is not complete P1, paired integration or HTTPS proof.
+
+## Current permission authority for controlled writers
+
+The complete-work and retained internal-text writers establish permission
+authority on the same non-reconnecting transaction connection. Their lock order
+is operation/post, permission authority, article/owner/resources, then preview
+key where applicable. Permission authority consists of the core site's
+`user_roles` option, the actor's existing user ID and exactly one site-specific
+`capabilities` metadata row, locked in that order until the transaction ends.
+All three tables must use InnoDB. No password or session fields are selected.
+The returned capability metadata key must equal the core site's key byte for
+byte; case or trailing-space equivalence in a database collation is insufficient.
+
+This supports single-site core database roles and ordinary core user objects.
+Runtime `$wp_user_roles` overrides, wrong site/key, missing or duplicate
+authority, oversized definitions and inconsistent role objects refuse. The
+current `WP_User` caps must match the stored metadata, and `WP_Roles.roles`
+and its capability objects must match the stored definitions. A local clone's
+core `get_role_caps()` must reproduce the original user's roles and allcaps,
+including role order, personal overrides and explicit false capabilities.
+Every role consumed by that core calculation must have a persisted definition.
+Authorization still uses the normal core capability checks and filters.
+
+A mismatch refuses the request; the writer does not refresh identity and resume
+the old intention. The completed-operation branch also establishes this current
+authority before returning its exact historical result. Before a new COMMIT,
+the writer compares the same locked authority snapshot and current core objects
+again, then checks current object and, for publication, publication capabilities.
+Failure rolls back the article/work/version/reference/operation/ticket changes.
+An uncertain commit retains the existing original-operation recovery contract.
+
+The shared role row serializes controlled writers in this initial single-author
+scope. The row locks order ordinary core updates to the observed permission
+sources; they do not establish global cookie/session validity until COMMIT,
+arbitrary trusted-PHP policy isolation or a uniqueness guarantee against
+nonstandard insertion of duplicate authority. Independent read-only GET routes
+continue to use their ordinary core authentication/object permissions and do
+not claim this transaction authority guarantee. This gate does not enable an
+external writer or complete the author workflow.

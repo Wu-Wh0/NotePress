@@ -61,9 +61,29 @@ if (($argv[1] ?? '') === 'worker') {
     exit;
 }
 
+if (($argv[1] ?? '') === 'permission-worker') {
+    $job = json_decode(stream_get_contents(STDIN), true, 8, JSON_THROW_ON_ERROR);
+    $user = new \WP_User($job['actor']);
+    verify($user->user_login === $job['run'] . '-owner', 'permission_worker_owned_synthetic_actor');
+    verify($wpdb->query('SET SESSION innodb_lock_wait_timeout=5') !== false, 'permission_worker_wait_budget');
+    echo 'READY ' . (int) $wpdb->get_var('SELECT CONNECTION_ID()') . "\n";
+    flush();
+    $started = microtime(true);
+    $user->set_role('subscriber');
+    clean_user_cache($user->ID);
+    $fresh = new \WP_User($user->ID);
+    echo wp_json_encode(['started' => $started, 'finished' => microtime(true),
+        'roles' => $fresh->roles, 'can_edit' => $fresh->has_cap('edit_posts')]) . "\n";
+    exit;
+}
+
 if (($argv[1] ?? '') === 'preview-key-cas') {
     require __DIR__ . '/preview.php';
     exit;
+}
+
+if (in_array($argv[1] ?? '', ['permissions', 'permissions-context', 'permission-meta-key'], true) && getenv('NOTEPRESS_HTTP_ACTOR')) {
+    throw new \RuntimeException('TESTONLY permission cases require newly generated actors');
 }
 
 global $wpdb, $wp_version;
@@ -177,6 +197,10 @@ if (($argv[1] ?? '') === 'qualified-publication') {
 }
 if (($argv[1] ?? '') === 'http-preview') {
     require __DIR__ . '/http-preview.php';
+    exit;
+}
+if (in_array($argv[1] ?? '', ['permissions', 'permissions-context', 'permission-meta-key'], true)) {
+    require __DIR__ . '/permissions.php';
     exit;
 }
 if (($argv[1] ?? '') === 'owner-epoch') {
