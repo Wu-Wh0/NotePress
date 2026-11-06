@@ -10,6 +10,13 @@ This is not the paired publishing product or a new public release.
 Verified environment baseline: WordPress 7.1.4 / PHP 8.3.36.
 Older and newer environments have not been verified.
 
+The selected-article HTTP media entry creates one request-bound PNG/JPEG image.
+It requires current article edit and upload rights, not publication rights.
+Original-result lookup never uploads again; explicit original-operation ending
+returns the accepted image or confirms no committed attachment, with possible
+file remnants. Database rollback does not delete files. No existing image is
+replaced or deleted. The author file-picker interface is not included yet.
+
 == Installation ==
 Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload Plugin.
 Activate NotePress. Activation creates empty internal InnoDB operation and paired-work tables;
@@ -91,7 +98,7 @@ and checks it before creating again; unknown results cannot trigger replacement.
 Confirmed creation opens that same article's writing page. Returning to the
 new-draft entry offers the verified original article and an explicit separate
 action to begin another draft. No title or source is stored in the journal.
-There are no import or media-upload APIs. An internal development
+There is no import API. The selected-image upload API is described above. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no
 REST/UI/export access. Internal baselines are not complete fingerprints.

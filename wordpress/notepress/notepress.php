@@ -21,6 +21,7 @@ require_once __DIR__ . '/content.php';
 require_once __DIR__ . '/paired-work.php';
 require_once __DIR__ . '/publication.php';
 require_once __DIR__ . '/drafts.php';
+require_once __DIR__ . '/media-upload.php';
 require_once __DIR__ . '/preview.php';
 require_once __DIR__ . '/http-preview.php';
 HttpPreview\register_hooks();
@@ -99,13 +100,16 @@ function capabilities() {
             'trusted_markdown' => false,
             'work_read' => true, 'prepare_work' => true, 'adopt_work' => true, 'save_work' => true,
             'reconcile_work' => true, 'release_work' => true, 'create_draft' => true, 'import' => false,
-            'preview' => true, 'preview_receipt' => true, 'publish' => true, 'media_write' => false,
+            'preview' => true, 'preview_receipt' => true, 'publish' => true, 'media_write' => true,
         ],
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
             'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1',
             'operation_refusal_result' => 'np-operation-refusal-v1',
             'draft_request' => 'np-draft-request-v1', 'draft_operation_result' => 'np-draft-result-v1',
+            'media_upload_request' => 'np-media-upload-request-v1',
+            'media_upload_result' => 'np-media-upload-result-v1',
+            'media_abandoned_result' => 'np-media-abandoned-result-v1',
             'publication_operation_result' => 'np-publication-result-v1',
             'reconciliation_operation_result' => 'np-reconciliation-result-v1',
             'preview_qualification' => 'np-preview-v1',

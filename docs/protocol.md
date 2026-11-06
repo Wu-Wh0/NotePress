@@ -14,7 +14,7 @@ Only ordinary `post` objects in `draft` or `publish` without a password are in s
 
 | GET route | Response |
 | --- | --- |
-| `/capabilities` | Actor ID, site binding, candidate versions and explicit flags; selected complete-work preparation/writing and qualified publication are available; import/media writes and the basic reader's trusted Markdown remain unavailable |
+| `/capabilities` | Actor ID, site binding, candidate versions and explicit flags; selected work writing, qualified publication and creation-only image upload are available; import and the basic reader's trusted Markdown remain unavailable |
 | `/posts?page=1&per_page=20` | Only the current user's editable article metadata, stable ID ascending order, pagination and totals; page >= 1 and per_page 1–100 |
 | `/posts/{id}` | Site/actor, stored native `public` data and explicit unavailable work/source/version fields; other owners return 403, unsupported/missing objects 404 |
 | `/posts/{id}/changes?base=<fingerprint>` | Fresh accepted Snapshot and optional baseline comparison for one selected article; read-only observation, never write authorization |
@@ -40,7 +40,8 @@ revision/public base and preview receipt remain null/unavailable. The separate
 change checker below exposes the existing accepted Snapshot, not a partial hash.
 These basic read routes do not save, adopt, import, preview or publish; the
 controlled work and qualified-publication routes are specified below.
-There are no create, import or media-upload routes. Installation does not claim
+Creation and selected-image upload use the separately guarded operations below;
+there is no import route. Installation does not claim
 articles or modify their content. Activation creates empty private tables and
 initializes or rotates the private preview signing key.
 Core authentication errors retain core behavior, including invalid session nonces.
@@ -1288,7 +1289,8 @@ tests are not a qualified external publication entry point.
 
 Discovery uses `1-controlled-candidate` / `paired-controlled`. It advertises
 `prepare_work`, `adopt_work`, `save_work`, `reconcile_work`, `release_work` and
-qualified `publish`; `import` and `media_write` remain false. This is an API
+qualified `publish`; `import` remains false. Creation-only `media_write` is
+described in the selected-image section. This is an API
 development candidate, not a complete author editing/publishing UI or paired
 product. Basic article observations retain their read-only response semantics.
 
@@ -1429,8 +1431,8 @@ ticket. Explicit Publish uses the displayed original receipt; no second
 publication approval is introduced.
 
 `work_read`, `preview` and `preview_receipt` remain read-only observations.
-The controlled write features are described above; `import` and `media_write`
-remain false. Core authentication may update its own usage state; read-only
+The controlled write features are described above; `import` remains false.
+Creation-only media operations are described below. Core authentication may update its own usage state; read-only
 protection covers article/work/version/index/operation/ticket and media
 business state. This is not complete P1, paired integration or HTTPS proof.
 
@@ -1619,3 +1621,85 @@ nonstandard insertion of duplicate authority. Independent read-only GET routes
 continue to use their ordinary core authentication/object permissions and do
 not claim this transaction authority guarantee. This gate does not enable an
 external writer or complete the author workflow.
+
+## Selected-article image uploads
+
+`POST /notepress/v1/posts/{id}/media` accepts one explicit PNG or JPEG upload
+under the same primary-request, real-method, site/actor/route, core application
+password or header nonce, HTTPS-outside-local and no-store gate as work writes.
+It accepts JSON only, at most 7,000,000 raw body bytes before parsing. Other
+endpoint limits remain unchanged. `media_write=true` means this creation-only
+operation and its original-operation settlement; it does not authorize replacing,
+deleting or updating an existing image. The author file-picker UI is separate.
+
+The exact `np-media-upload-request-v1` fields are `schema`, `action=upload-image`,
+`site`, `actor`, positive selected `post`, `operation_id`, `expected_epoch`,
+`expected_revision`, complete native `base`, `mime`, `length`, `sha256` and
+canonical base64 `bytes`. The original SHA256 request hash is Snapshot canonical
+encoding of the validated metadata object with only `bytes` omitted. Actual
+decoded bytes must match that length/SHA256/MIME. Unknown fields, filenames,
+paths, URLs and noncanonical base64 refuse. No original filename or Vault path
+is sent or stored. Input is at most 5 MiB or the smaller current core upload
+limit, at most 8,192 pixels per dimension and 4,194,304 total pixels.
+
+Current original-article edit permission and `upload_files` are required;
+publication permission is not. The existing transaction permission authority,
+original author, persistent epoch/revision and current full native base are
+rechecked. Unmanaged supported posts use epoch/revision zero. Uploading never
+adopts work, changes the parent body, publishes, renews source correspondence or
+consumes a preview ticket. Creating a new image makes no global negative
+reference decision and does not bypass existing media-maintenance guards.
+
+The existing actor/operation unique row is committed as pending before any
+upload-directory/file/attachment effect. If that commit is uncertain, file work
+does not begin. Only the request which inserted that reservation may enter the
+second transaction. It locks the same row, rechecks pending/current authority
+and holds the lock throughout file work and final COMMIT/ROLLBACK, using the
+non-reconnecting connection. Repeated requests return the original completed
+media result or pending; they never repeat a file stage.
+
+Core `wp_upload_bits` uses a generated server filename. The actual original
+file length/SHA256 are checked before transformations and the core image editor
+must decode it. Core attachment/metadata APIs may create, scale or rotate image
+files. Snapshot then verifies every declared candidate and original-image file,
+with its existing per-file and aggregate budgets. The full resulting manifest
+is independently bound; the primary resulting image is not claimed to preserve
+the original input bytes after a core transformation.
+
+`np-media-upload-result-v1` contains `schema`, `action=upload-image`, `site`,
+`actor`, `post`, `operation_id`, `request_hash`, original metadata `request`,
+assigned `attachment`, `reference=notepress-media:<ID>`, complete `media` and
+`media_digest=np-media-upload-v1:sha256:<digest>`. A unique exact
+`_notepress_upload` provenance record on that attachment cross-links the
+site/actor/parent/operation/hash/assigned ID and manifest. Original-operation GET
+reconstructs the request digest and checks that independent link under current
+article/upload permissions; missing, duplicate or corrupt provenance refuses.
+It returns historical accepted media, not a claim that those files are still
+currently usable. Work preparation and preview validate current media afresh.
+
+Filesystem effects are not rolled back by SQL. A failed or interrupted file
+stage retains the original pending reservation and any orphan/partial files.
+An error or missing response is not permission to upload again or create a
+replacement. `GET /posts/{id}/operations/{operation_id}?request_hash=...` stays
+read-only and is the original-result lookup.
+
+An author may explicitly end that original intent using
+`POST /posts/{id}/media-abandon` with exact `np-media-abandon-request-v1` fields
+`schema`, `site`, `actor`, `post`, `operation_id`, `request_hash`. Under current
+article/upload permissions it locks the same unique row. If completed, it
+returns the same validated original media success or abandoned result. Existing
+pending requires a valid original metadata projection/hash before settlement.
+If absent, it first inserts that identity/hash and commits an irreversible
+same-operation fence; a delayed original POST must observe it before file work.
+Absence alone never proves closure. A corrupt or unrelated operation refuses.
+
+The independent `np-media-abandoned-result-v1` fields are `schema`,
+`action=abandon-upload`, `site`, `actor`, `post`, `operation_id`, `request_hash`,
+`attachment=null`, `files_may_remain=true`. It means this operation has no
+committed attachment and cannot later create one. It does not assert receipt or
+validation of missing upload metadata, no file effects, deleted files or generic
+filesystem rollback. It is not the existing `not-committed` result. Settlement
+is repeatable without a new operation ID or second journal. COMMIT confirmation
+loss and lock timeout remain unknown until the original GET confirms a result.
+There is no automatic retry, orphan deletion, replacement or author CLI
+requirement.
