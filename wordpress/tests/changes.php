@@ -114,7 +114,7 @@ check_changes($discovery->get_status() === 200 && $capabilities['features']['che
     $capabilities['versions']['change_check'] === 'np-change-check-v1' &&
     $capabilities['versions']['change_check_fingerprint'] === 'np-public-v1' &&
     $capabilities['versions']['fingerprint'] === null, 'check_versions_are_separate_from_basic_reader');
-foreach (['trusted_markdown', 'work_read', 'save_work', 'import', 'preview', 'preview_receipt', 'publish', 'media_write'] as $feature) {
+foreach (['trusted_markdown', 'save_work', 'import', 'publish', 'media_write'] as $feature) {
     check_changes($capabilities['features'][$feature] === false, 'write_and_source_feature_remains_disabled_' . $feature);
 }
 $baseline = $success($observe($posts['plain']), 'baseline-required', $posts['plain'])['current']['fingerprint'];

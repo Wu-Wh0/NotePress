@@ -20,12 +20,20 @@ Use only a separate test site until the paired product is accepted.
 Internal preview qualifications bind filtered HTML, formulas, verified image URLs,
 the selected accepted work version and current native state to a short-lived
 receipt. The preview response alone is not a consumed publication authorization;
-restricted viewer and qualified external publication acceptance remain.
+qualified external publication acceptance remains.
 
 The internal qualified publisher now consumes preview ticket identity in the
 same transaction as the real same-post publication and exact result. Historical
 recovery remains available after receipt expiry or key rotation. No external
-publisher or restricted viewer is enabled by this development slice.
+publisher is enabled. A restricted read-only admin preview is now provided.
+
+Select NotePress Preview from your own managed article's row action. Clicking
+Check and Preview reads that saved work version and issues a fresh preview;
+it never adopts, saves, uploads, consumes a ticket or publishes. Missing,
+diverged, expired or unverifiable work clears the preview and requires checking
+again. The sandboxed document disables links and scripts, uses no extra assets
+and initially loads only its verified image URLs. CSP is not a guarantee about
+every redirected image path. This page is not a Markdown editor or publishing UI.
 
 == Authentication ==
 Uses WordPress core cookie sessions with REST nonces, or core application passwords
@@ -50,8 +58,13 @@ The change check compares an optional complete
 np-public-v1 baseline against a fresh accepted snapshot. Its result is only an
 observation and always reports write_authorized=false; it cannot rebase work,
 grant publishing rights or prevent later concurrent changes.
-Trusted Markdown, work drafts, basic-reader fingerprints, preview eligibility, imports, media
-writes and publishing are unavailable through the API. An internal development
+The selected-post work endpoint exposes complete retained work and freshly
+checked public-source correspondence; the explicit preview endpoint returns a
+qualification and an inert display document. These require direct core-authenticated
+requests, with cookie authentication using a REST header nonce. HTTPS is required
+outside WordPress's explicit local development environment.
+The basic reader's trusted Markdown/fingerprint, adoption, work saving, imports,
+media writes and publishing remain unavailable through the API. An internal development
 service can retain private text-only work without adopting the article, validating
 its content for publication or changing public content. Its private CPT has no
 REST/UI/export access. Internal baselines are not complete fingerprints.
@@ -82,7 +95,7 @@ Current source qualification requires fresh native and active owner/epoch
 agreement. Only the verified core in-memory object cache and transactional core
 tables (including options) are eligible. Core SQL failure closes the dedicated
 connection; arbitrary hook external effects are not transactionally reversible.
-There is no external publish route, trusted preview or author publishing UI yet.
+There is no external publish route or author publishing UI yet.
 An explicit internal reconciliation action can accept a freshly observed native
 base and selected complete work as a new revision after divergence. It preserves
 old versions and public source and does not alter the public article. Ordinary

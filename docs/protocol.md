@@ -1325,3 +1325,49 @@ keeping current source qualification separate. This remains an internal
 service: external publication routes, actual restricted display and author
 intent/UI, HTTPS/nonce, complete lifecycle and paired installation acceptance
 are still required.
+
+## Selected-work observation and restricted HTTP preview candidate
+
+`GET /notepress/v1/posts/{id}/work` exposes the existing `np-work-state-v1`
+for the current original author: complete retained work, a fresh native state,
+comparison and separately validated public-source correspondence. Historical
+work is not automatically current source or new publication qualification.
+The basic article reader remains unchanged.
+
+`POST /notepress/v1/posts/{id}/preview` accepts only the exact existing
+`np-preview-request-v1` JSON object, referring to an already accepted version.
+The original HTTP method, primary core REST request, canonical URL post,
+current site and actor must agree. Method overrides, business query parameters,
+form/file inputs and route identity overrides refuse. Raw bodies over 8192
+bytes refuse before core JSON validation. Core application-password
+authentication or core cookie authentication with a REST header nonce is
+required; URL/body nonces are unsupported. HTTPS is required outside the
+explicit core `local` environment. Private/no-store headers apply to success
+and errors, including core envelope responses.
+
+The `np-http-preview-v1` response contains the same issue's original preview
+and a separately versioned `np-preview-document-v1` inert document. The receipt
+continues to bind the original filtered HTML and display configuration; the
+derived document does not claim their original HTML hash or pixel equivalence.
+The core HTML processor removes link navigation without reparsing MathML.
+Every initial image source must occur in the signed configuration; unsafe CSP
+source expressions or additional image candidates refuse. A restrictive
+early CSP disables scripts, connections, extra assets, frames, objects, base
+changes and forms. Image redirect path matching remains subject to browser
+CSP rules; this is not universal network or filesystem isolation.
+
+The author enters the minimal WordPress admin preview page from their own
+managed article's row action. Only an explicit check-and-preview click reads
+the selected complete work and requests qualification. The shipped viewer
+uses text-only metadata and an iframe with an empty sandbox, rejects stale
+asynchronous responses, and clears the frame on failure or expiry. It never
+adopts, saves, uploads, publishes or consumes a ticket. No browser second
+publication approval is introduced.
+
+`work_read`, `preview` and `preview_receipt` describe these read-only API/admin
+preview capabilities. `save_work`, `import`, `publish` and `media_write` remain
+false. New version fields identify the work-state, HTTP-preview and derived
+document domains. Core authentication may update its own usage/session state;
+read-only protection here covers article/work/version/index/operation/ticket
+and media business state. This candidate still requires actual HTTP and
+browser acceptance; it is not complete P1, paired integration or HTTPS proof.

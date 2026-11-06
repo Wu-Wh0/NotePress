@@ -21,6 +21,8 @@ require_once __DIR__ . '/content.php';
 require_once __DIR__ . '/paired-work.php';
 require_once __DIR__ . '/publication.php';
 require_once __DIR__ . '/preview.php';
+require_once __DIR__ . '/http-preview.php';
+HttpPreview\register_hooks();
 Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {
@@ -94,8 +96,8 @@ function capabilities() {
         'features' => [
             'list_posts' => true, 'read_post' => true, 'check_post_changes' => true, 'operation_read' => true,
             'trusted_markdown' => false,
-            'work_read' => false, 'save_work' => false, 'import' => false,
-            'preview' => false, 'preview_receipt' => false, 'publish' => false, 'media_write' => false,
+            'work_read' => true, 'save_work' => false, 'import' => false,
+            'preview' => true, 'preview_receipt' => true, 'publish' => false, 'media_write' => false,
         ],
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
@@ -103,6 +105,8 @@ function capabilities() {
             'publication_operation_result' => 'np-publication-result-v1',
             'reconciliation_operation_result' => 'np-reconciliation-result-v1',
             'preview_qualification' => 'np-preview-v1',
+            'work_state' => 'np-work-state-v1', 'http_preview' => 'np-http-preview-v1',
+            'preview_document' => 'np-preview-document-v1',
             'qualified_publication_operation_result' => 'np-qualified-publication-result-v1'],
         'internal_renderer' => Render\availability(),
     ];

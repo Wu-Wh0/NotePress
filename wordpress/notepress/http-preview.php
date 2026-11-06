@@ -1,0 +1,195 @@
+<?php
+
+namespace NotePress\HttpPreview;
+
+use NotePress\Storage\Failure;
+use function NotePress\PairedWork\{checked, keys_equal};
+
+defined('ABSPATH') || exit;
+
+$notepress_preview_application_actor = 0;
+$notepress_preview_primary_request = null;
+
+function selected_route($route) {
+    return is_string($route) &&
+        preg_match('~\A/notepress/v1/posts/[1-9][0-9]*/(?:work|preview)/?\z~i', $route);
+}
+
+function no_store() {
+    if (!headers_sent()) {
+        header('Cache-Control: private, no-store, max-age=0');
+        header('Pragma: no-cache');
+    }
+}
+
+function permission($request) {
+    global $wp, $wp_rest_auth_cookie, $notepress_preview_application_actor, $notepress_preview_primary_request;
+    $authenticated = \NotePress\authenticate();
+    if (is_wp_error($authenticated)) {
+        return $authenticated;
+    }
+    if (!is_ssl() && wp_get_environment_type() !== 'local') {
+        return new \WP_Error('notepress_http_transport', 'HTTPS is required outside a local WordPress environment.', ['status' => 503]);
+    }
+    $route = $request->get_url_params();
+    $post_id = (int) ($route['id'] ?? 0);
+    $operation = $request->get_method() === 'POST' ? 'preview' : 'work';
+    if ((string) $post_id !== ($route['id'] ?? null) ||
+        $request->get_route() !== '/notepress/v1/posts/' . $post_id . '/' . $operation ||
+        $notepress_preview_primary_request !== $request ||
+        ($wp->query_vars['rest_route'] ?? null) !== $request->get_route() ||
+        ($_SERVER['REQUEST_METHOD'] ?? '') !== $request->get_method() ||
+        isset($_SERVER['HTTP_X_HTTP_METHOD_OVERRIDE']) ||
+        array_diff(array_keys($request->get_query_params()), ['rest_route']) ||
+        $request->get_body_params() || $request->get_file_params()) {
+        return new \WP_Error('notepress_http_binding', 'A direct bound request is required.', ['status' => 400]);
+    }
+    $nonce = $request->get_header('X-WP-Nonce');
+    if ($notepress_preview_application_actor !== get_current_user_id() &&
+        ($wp_rest_auth_cookie !== true || !is_string($nonce) || !wp_verify_nonce($nonce, 'wp_rest'))) {
+        return new \WP_Error('notepress_http_authentication', 'Core application-password or header-nonce authentication required.', ['status' => 403]);
+    }
+    if ($operation === 'work' && $request->get_body() !== '') {
+        return new \WP_Error('notepress_http_body', 'GET requests must have no body.', ['status' => 400]);
+    }
+    return true;
+}
+
+function read_work($request) {
+    return \NotePress\PairedWork\read_work(\NotePress\site_binding()['id'],
+        (int) $request->get_url_params()['id']);
+}
+
+function document($preview) {
+    $configuration = $preview['configuration'];
+    if (!keys_equal($configuration, ['assets', 'connections', 'frames', 'image_urls', 'math', 'navigation', 'schema', 'scripts']) ||
+        $configuration['schema'] !== 'np-preview-display-v1' || $configuration['scripts'] !== 'none' ||
+        $configuration['navigation'] !== 'disabled' || $configuration['frames'] !== 'none' ||
+        $configuration['connections'] !== 'none' || $configuration['math'] !== 'mathml' ||
+        $configuration['assets'] !== [] || !is_array($configuration['image_urls']) ||
+        !array_is_list($configuration['image_urls']) ||
+        hash('sha256', $preview['html']) !== $preview['claims']['html_hash'] ||
+        hash('sha256', \NotePress\Storage\encode($configuration)) !== $preview['claims']['configuration_hash']) {
+        throw new Failure('preview_display_unavailable', 409);
+    }
+    foreach ($configuration['image_urls'] as $url) {
+        if (!is_string($url) || strlen($url) > 4096 ||
+            !preg_match('#\Ahttps?://[a-zA-Z0-9.:\[\]-]+/[a-zA-Z0-9/._%~-]*\z#D', $url)) {
+            throw new Failure('preview_image_policy_unavailable', 409);
+        }
+    }
+    \NotePress\Snapshot\screen_html($preview['html']);
+    $processor = new \WP_HTML_Tag_Processor($preview['html']);
+    while ($processor->next_tag()) {
+        $tag = $processor->get_tag();
+        if ($tag === 'A') {
+            foreach (['href', 'target', 'download', 'ping'] as $attribute) {
+                $processor->remove_attribute($attribute);
+            }
+        }
+        if ($tag === 'SOURCE' || $processor->get_attribute('srcset') !== null ||
+            ($tag === 'IMG' && !in_array($processor->get_attribute('src'), $configuration['image_urls'], true))) {
+            throw new Failure('preview_image_policy_unavailable', 409);
+        }
+    }
+    $images = $configuration['image_urls'] ? implode(' ', $configuration['image_urls']) : "'none'";
+    $policy = "default-src 'none'; script-src 'none'; style-src 'none'; img-src $images; " .
+        "frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+    return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' .
+        esc_attr($policy) . '"><meta name="referrer" content="no-referrer"><title>NotePress 预览</title></head><body>' .
+        $processor->get_updated_html() . '</body></html>';
+}
+
+function preview($request) {
+    try {
+        if (($request->get_content_type()['value'] ?? '') !== 'application/json') {
+            throw new Failure('preview_json_required', 400);
+        }
+        $input = $request->get_json_params();
+        \NotePress\Preview\validate_request($input);
+        if ($input['site'] !== \NotePress\site_binding()['id'] || $input['actor'] !== get_current_user_id() ||
+            $input['post'] !== (int) $request->get_url_params()['id']) {
+            throw new Failure('binding_forbidden', 403);
+        }
+        $preview = checked(\NotePress\Preview\issue($input));
+        return ['schema' => 'np-http-preview-v1', 'preview' => $preview,
+            'document_version' => 'np-preview-document-v1', 'document' => document($preview),
+            'write_authorized' => false];
+    } catch (\Throwable $failure) {
+        return $failure instanceof \NotePress\PairedWork\ValidationFailure ?
+            $failure->error : \NotePress\Storage\error($failure);
+    }
+}
+
+function page() {
+    $value = $_GET['post'] ?? '';
+    $post_id = is_string($value) ? (int) $value : 0;
+    $post = $post_id ? get_post($post_id) : null;
+    if (!$post || (string) $post_id !== $value || $post->post_type !== 'post' ||
+        !in_array($post->post_status, ['draft', 'publish'], true) || $post->post_password !== '' ||
+        (int) $post->post_author !== get_current_user_id() || !\NotePress\Guards\can_edit_post($post_id)) {
+        echo '<div class="wrap"><h1>NotePress 预览</h1><p>请从自己的文章列表选择“NotePress 预览”。</p></div>';
+        return;
+    }
+    wp_enqueue_script('notepress-preview', plugins_url('preview-viewer.js', __FILE__), [],
+        substr(hash_file('sha256', __DIR__ . '/preview-viewer.js'), 0, 16), true);
+    wp_add_inline_script('notepress-preview', 'const notePressPreview = ' . wp_json_encode([
+        'rest' => rest_url('notepress/v1/'), 'nonce' => wp_create_nonce('wp_rest'),
+        'site' => \NotePress\site_binding()['id'], 'actor' => get_current_user_id(), 'post' => $post_id,
+    ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';', 'before');
+    echo '<div class="wrap" id="notepress-preview"><h1>NotePress 预览</h1><h2 id="notepress-preview-title">' .
+        esc_html($post->post_title) . '</h2><p id="notepress-preview-excerpt"></p>' .
+        '<p>检查并预览已保存的 Markdown 工作稿，不保存或发布文章。</p>' .
+        '<p><button type="button" class="button button-primary" id="notepress-preview-check">检查并预览</button></p>' .
+        '<p role="status" aria-live="polite" id="notepress-preview-status">尚未检查当前工作稿。</p>' .
+        '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe></div>';
+}
+
+function register_hooks() {
+    add_action('application_password_did_authenticate', static function ($user) {
+        global $notepress_preview_application_actor;
+        $notepress_preview_application_actor = (int) $user->ID;
+    });
+    add_filter('rest_pre_dispatch', static function ($result, $server, $request) {
+        global $notepress_preview_primary_request;
+        if ($notepress_preview_primary_request === null) {
+            $notepress_preview_primary_request = $request;
+        }
+        if (selected_route($request->get_route()) && strlen($request->get_body()) > 8192) {
+            return new \WP_Error('notepress_http_limit', 'Request exceeds the preview input limit.', ['status' => 413]);
+        }
+        return $result;
+    }, PHP_INT_MIN, 3);
+    add_action('rest_api_init', static function () {
+        global $wp;
+        if (selected_route($wp->query_vars['rest_route'] ?? null)) {
+            no_store();
+        }
+        foreach (['work' => ['GET', 'read_work'], 'preview' => ['POST', 'preview']] as $route => [$method, $callback]) {
+            register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)/' . $route, [
+                'methods' => $method, 'callback' => __NAMESPACE__ . '\\' . $callback,
+                'permission_callback' => __NAMESPACE__ . '\\permission',
+            ]);
+        }
+    });
+    add_filter('rest_pre_serve_request', static function ($served, $response, $request, $server) {
+        if (selected_route($request->get_route())) {
+            $server->send_header('Cache-Control', 'private, no-store, max-age=0');
+            $server->send_header('Pragma', 'no-cache');
+        }
+        return $served;
+    }, PHP_INT_MAX, 4);
+    add_action('admin_menu', static function () {
+        add_posts_page('NotePress 预览', 'NotePress 预览', 'edit_posts', 'notepress-preview', __NAMESPACE__ . '\\page');
+    });
+    add_filter('post_row_actions', static function ($actions, $post) {
+        if ($post->post_type === 'post' && (int) $post->post_author === get_current_user_id() &&
+            in_array($post->post_status, ['draft', 'publish'], true) && $post->post_password === '' &&
+            metadata_exists('post', $post->ID, '_notepress_owner') && \NotePress\Guards\can_edit_post($post->ID)) {
+            $actions['notepress-preview'] = '<a href="' .
+                esc_url(add_query_arg(['page' => 'notepress-preview', 'post' => $post->ID], admin_url('edit.php'))) .
+                '">NotePress 预览</a>';
+        }
+        return $actions;
+    }, 10, 2);
+}
