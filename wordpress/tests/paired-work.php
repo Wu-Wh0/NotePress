@@ -175,6 +175,10 @@ if (($argv[1] ?? '') === 'qualified-publication') {
     require __DIR__ . '/qualified-publication.php';
     exit;
 }
+if (($argv[1] ?? '') === 'http-preview') {
+    require __DIR__ . '/http-preview.php';
+    exit;
+}
 if (($argv[1] ?? '') === 'owner-epoch') {
     require __DIR__ . '/owner-epoch.php';
     exit;

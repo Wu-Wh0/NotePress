@@ -191,7 +191,7 @@ try {
 verify($state() === $before_race && $accepted()['fingerprint'] === $first['fingerprint'], 'restored_after_unstable_observation');
 $checks['unstable_collection_returns_no_native_success'] = true;
 $features = \NotePress\capabilities()['features'];
-foreach (['trusted_markdown', 'work_read', 'save_work', 'import', 'preview', 'preview_receipt', 'publish', 'media_write'] as $feature) {
+foreach (['trusted_markdown', 'save_work', 'import', 'publish', 'media_write'] as $feature) {
     verify($features[$feature] === false, 'capability_unchanged_' . $feature);
 }
 $checks['native_observation_never_authorizes_source_preview_or_writes'] = true;

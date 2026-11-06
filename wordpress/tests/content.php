@@ -217,7 +217,7 @@ verify(get_post_meta($posts['own'], '_notepress_test_run', true) === $run &&
         'meta_value' => 'TESTONLY arbitrary retained Markdown']) === 1, 'owned_untrusted_source_fixture');
 $prepared($value);
 $features = \NotePress\capabilities()['features'];
-foreach (['trusted_markdown', 'work_read', 'save_work', 'import', 'preview', 'preview_receipt', 'publish', 'media_write'] as $feature) {
+foreach (['trusted_markdown', 'save_work', 'import', 'publish', 'media_write'] as $feature) {
     verify($features[$feature] === false, 'capability_remains_disabled_' . $feature);
 }
 $checks['arbitrary_source_and_preparation_never_authorize_source_or_writes'] = true;
