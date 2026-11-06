@@ -10,12 +10,18 @@ const HASH = /^[a-f0-9]{64}$/u;
 const OPERATION = /^[A-Za-z0-9._:-]{1,64}$/u;
 const WORK_KEYS = ['schema', 'action', 'site', 'actor', 'post', 'operation_id',
   'expected_epoch', 'expected_revision', 'expected_content_digest', 'base', 'content'];
+const TERMINAL_FEATURES = ['operation_end', 'operation_status'];
+const TERMINAL_VERSIONS = {
+  operation_end_request: 'np-operation-end-request-v1', operation_terminal: 'np-operation-terminal-v1',
+};
 const FEATURES = ['list_posts', 'operation_read', 'work_read', 'prepare_work', 'adopt_work',
+  ...TERMINAL_FEATURES,
   'save_work', 'reconcile_work', 'release_work', 'create_draft', 'preview', 'preview_receipt', 'publish', 'media_write'];
 const VERSIONS = {
   work_state: 'np-work-state-v1', work_preparation: 'np-work-preparation-v1',
   work_preparation_request: 'np-work-prepare-request-v1', operation_result: 'np-work-result-v1',
   owner_operation_result: 'np-owner-result-v1', operation_refusal_result: 'np-operation-refusal-v1',
+  ...TERMINAL_VERSIONS,
   draft_request: 'np-draft-request-v1', draft_operation_result: 'np-draft-result-v1',
   media_upload_request: 'np-media-upload-request-v1', media_upload_result: 'np-media-upload-result-v1',
   media_abandoned_result: 'np-media-abandoned-result-v1', reconciliation_operation_result: 'np-reconciliation-result-v1',
@@ -26,6 +32,13 @@ const VERSIONS = {
 const RESULT_SCHEMAS = new Set(['np-work-result-v1', 'np-owner-result-v1', 'np-reconciliation-result-v1',
   'np-publication-result-v1', 'np-qualified-publication-result-v1', 'np-draft-result-v1', 'np-media-upload-result-v1',
   'np-media-abandoned-result-v1', 'np-operation-refusal-v1']);
+const TERMINAL_RESULTS = {
+  'adopt-work': ['np-work-result-v1'], 'save-work': ['np-work-result-v1'],
+  'reconcile-work': ['np-reconciliation-result-v1'], 'release-work': ['np-owner-result-v1'],
+  'publish-work': ['np-publication-result-v1', 'np-qualified-publication-result-v1'],
+};
+const TERMINAL_KEYS = ['schema', 'site', 'actor', 'post', 'action', 'operation_id',
+  'request_hash', 'outcome', 'result_schema'];
 
 function plain(value) {
   return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
@@ -100,21 +113,24 @@ function createPairedWordPressClient(options) {
   const { origin, basePath, requestJson } = createRestConnection(fixed);
   let binding;
   let pending;
+  let terminalBinding;
+  let terminalPending;
   const route = value => '/notepress/v1/' + value;
 
-  async function probe() {
-    const [identity, discovery] = await Promise.all([
-      native.probe(), requestJson({ route: route('capabilities') }),
-    ]);
+  function compatible(discovery, terminal = false) {
     if (discovery?.protocol?.version !== '1-controlled-candidate' ||
         discovery.protocol.mode !== 'paired-controlled' ||
-        !FEATURES.every(name => discovery.features?.[name] === true) ||
-        !Object.entries(VERSIONS).every(([name, version]) => discovery.versions?.[name] === version) ||
-        discovery.internal_renderer?.available !== true) {
+        !(terminal ? TERMINAL_FEATURES : FEATURES).every(name => discovery.features?.[name] === true) ||
+        !Object.entries(terminal ? TERMINAL_VERSIONS : VERSIONS)
+          .every(([name, version]) => discovery.versions?.[name] === version) ||
+        (!terminal && discovery.internal_renderer?.available !== true)) {
       throw new WordPressClientError('A compatible paired WordPress plugin is required', {
         code: 'PAIRED_PROTOCOL_UNSUPPORTED',
       });
     }
+  }
+
+  function discoveredBinding(identity, discovery) {
     const site = discovery.site;
     requireResponse(plain(site) && site.kind === 'home-url-bound' && typeof site.home_url === 'string' &&
       SITE.test(site.id) && site.id === 'np-home-sha256:' +
@@ -123,12 +139,36 @@ function createPairedWordPressClient(options) {
     try { home = new URL(site.home_url); } catch { requireResponse(false); }
     requireResponse(home.protocol === 'https:' && !home.username && !home.password && !home.search && !home.hash &&
       site.home_url === `${origin}${basePath}/`);
-    if (identity.ownerID !== discovery.actor || (binding &&
-        (binding.site.id !== site.id || binding.ownerID !== discovery.actor))) {
+    if (identity.ownerID !== discovery.actor || [binding, terminalBinding].some(previous =>
+      previous && (previous.site.id !== site.id || previous.ownerID !== discovery.actor))) {
       throw new WordPressClientError('Paired author or site identity changed', { code: 'PAIRED_IDENTITY_MISMATCH' });
     }
-    binding = { ownerID: identity.ownerID, site: { ...site }, capabilities: { ...identity.capabilities } };
+    return { ownerID: identity.ownerID, site: { ...site }, capabilities: { ...identity.capabilities } };
+  }
+
+  async function probe() {
+    const [identity, discovery] = await Promise.all([
+      native.probe(), requestJson({ route: route('capabilities') }),
+    ]);
+    compatible(discovery);
+    binding = discoveredBinding(identity, discovery);
     return copy(binding);
+  }
+
+  async function probeTerminal() {
+    const [user, discovery] = await Promise.all([
+      requestJson({ route: '/wp/v2/users/me', query: { context: 'edit' } }),
+      requestJson({ route: route('capabilities') }),
+    ]);
+    requireResponse(integer(user?.id, 1) && plain(user.capabilities));
+    if (user.capabilities.edit_posts !== true) {
+      throw new WordPressClientError('Post editing capability is required', {
+        code: 'MISSING_CAPABILITY', capability: 'edit_posts', ownerID: user.id,
+      });
+    }
+    compatible(discovery, true);
+    terminalBinding = discoveredBinding({ ownerID: user.id, capabilities: { edit_posts: true } }, discovery);
+    return terminalBinding;
   }
 
   async function identity() {
@@ -138,14 +178,22 @@ function createPairedWordPressClient(options) {
     return binding;
   }
 
+  async function terminalIdentity() {
+    if (binding) return binding;
+    if (terminalBinding) return terminalBinding;
+    if (!terminalPending) terminalPending = probeTerminal().finally(() => { terminalPending = null; });
+    await terminalPending;
+    return terminalBinding;
+  }
+
   function boundResponse(value, current, post, write = false) {
     requireResponse(plain(value) && value.site === current.site.id &&
       value.actor === current.ownerID && value.post === post, write);
   }
 
-  async function intent(value, schema, action) {
+  async function intent(value, schema, action, readIdentity = identity) {
     const request = copy(value);
-    const current = await identity();
+    const current = await readIdentity();
     requireInput(plain(request) && request.schema === schema && request.site === current.site.id &&
       request.actor === current.ownerID && integer(request.post, action === 'create-draft' ? 0 : 1) &&
       typeof request.operation_id === 'string' && OPERATION.test(request.operation_id) &&
@@ -158,6 +206,22 @@ function createPairedWordPressClient(options) {
     requireResponse(schemas.includes(value.schema) && value.operation_id === request.operation_id &&
       value.request_hash === hash && (request.action === undefined || value.action === request.action) &&
       (create ? integer(value.post, value.schema === 'np-operation-refusal-v1' ? 0 : 1) : true), write);
+    return value;
+  }
+
+  function terminalTuple(post, operation, hash, action) {
+    requireInput(integer(post, 1) && typeof operation === 'string' && OPERATION.test(operation) &&
+      typeof hash === 'string' && HASH.test(hash) && typeof action === 'string' &&
+      Object.hasOwn(TERMINAL_RESULTS, action));
+  }
+
+  function terminalResult(value, current, request, write = false) {
+    boundResponse(value, current, request.post, write);
+    requireResponse(keys(value, TERMINAL_KEYS) && value.schema === 'np-operation-terminal-v1' &&
+      value.action === request.action && value.operation_id === request.operation_id &&
+      value.request_hash === request.request_hash &&
+      ((value.outcome === 'not-committed' && value.result_schema === 'np-operation-refusal-v1') ||
+        (value.outcome === 'committed' && TERMINAL_RESULTS[request.action].includes(value.result_schema))), write);
     return value;
   }
 
@@ -282,6 +346,22 @@ function createPairedWordPressClient(options) {
       action: 'create-draft', results: ['np-draft-result-v1'], create: true }),
     uploadImage: (request, hash) => write(request, hash, { endpoint: 'media', schema: 'np-media-upload-request-v1',
       action: 'upload-image', results: ['np-media-upload-result-v1'] }),
+    async endOperation(value) {
+      requireInput(keys(value, ['schema', 'site', 'actor', 'post', 'action', 'operation_id', 'request_hash']) &&
+        value.schema === 'np-operation-end-request-v1');
+      terminalTuple(value.post, value.operation_id, value.request_hash, value.action);
+      const { request, current } = await intent(value, 'np-operation-end-request-v1', undefined, terminalIdentity);
+      const response = await requestJson({ route: route(`posts/${request.post}/operation-end`),
+        method: 'POST', jsonBody: request });
+      return terminalResult(response, current, request, true);
+    },
+    async getOperationStatus(post, operation, hash, action) {
+      terminalTuple(post, operation, hash, action);
+      const current = await terminalIdentity();
+      const response = await requestJson({ route: route(`posts/${post}/operation-status`),
+        query: { operation_id: operation, request_hash: hash, action } });
+      return terminalResult(response, current, { post, operation_id: operation, request_hash: hash, action });
+    },
     async getOperation(post, operation, hash) {
       requireInput(integer(post, 1) && typeof operation === 'string' && OPERATION.test(operation) &&
         typeof hash === 'string' && HASH.test(hash));

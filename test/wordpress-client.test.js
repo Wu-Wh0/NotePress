@@ -74,6 +74,7 @@ function pairedDiscovery(home) {
       id: 'np-home-sha256:' + crypto.createHash('sha256').update(home).digest('hex') },
     actor: 23, protocol: { version: '1-controlled-candidate', mode: 'paired-controlled' },
     features: Object.fromEntries(['list_posts', 'operation_read', 'work_read', 'prepare_work', 'adopt_work',
+      'operation_end', 'operation_status',
       'save_work', 'reconcile_work', 'release_work', 'create_draft', 'preview', 'preview_receipt', 'publish', 'media_write']
       .map(name => [name, true])),
     versions: {
@@ -81,6 +82,7 @@ function pairedDiscovery(home) {
       work_state: 'np-work-state-v1', work_preparation: 'np-work-preparation-v1',
       work_preparation_request: 'np-work-prepare-request-v1', operation_result: 'np-work-result-v1',
       owner_operation_result: 'np-owner-result-v1', operation_refusal_result: 'np-operation-refusal-v1',
+      operation_end_request: 'np-operation-end-request-v1', operation_terminal: 'np-operation-terminal-v1',
       draft_request: 'np-draft-request-v1', draft_operation_result: 'np-draft-result-v1',
       media_upload_request: 'np-media-upload-request-v1', media_upload_result: 'np-media-upload-result-v1',
       media_abandoned_result: 'np-media-abandoned-result-v1', reconciliation_operation_result: 'np-reconciliation-result-v1',
@@ -92,7 +94,8 @@ function pairedDiscovery(home) {
   };
 }
 
-async function pairedFixture(t, respond, transform = discovery => discovery) {
+async function pairedFixture(t, respond, transform = discovery => discovery,
+  userCapabilities = { edit_posts: true, publish_posts: true, upload_files: true }, coreActor = () => 23) {
   const requests = [];
   const fixture = await startServer((req, res) => {
     const route = routeOf(req);
@@ -100,7 +103,7 @@ async function pairedFixture(t, respond, transform = discovery => discovery) {
     requests.push({ route, method: req.method, url: req.url, authorization: req.headers.authorization });
     if (route === '/') return sendJson(res, 200, { routes: { '/wp/v2/posts': {}, '/wp/v2/media': {} } });
     if (route === '/wp/v2/users/me') return sendJson(res, 200, {
-      id: 23, capabilities: { publish_posts: true, upload_files: true },
+      id: coreActor(), capabilities: userCapabilities,
     });
     if (route === '/notepress/v1/capabilities') return sendJson(res, 200, transform(discovery));
     const chunks = [];
@@ -122,6 +125,265 @@ function workRequest(site, action = 'adopt-work') {
     content: { markdown: '中文😀\r\n\t"\\\0', title: '标题', excerpt: '', terms: { post_tag: [], category: [2, 3] } },
   };
 }
+
+function terminalRequest(site, action = 'adopt-work') {
+  return { schema: 'np-operation-end-request-v1', site, actor: 23, post: 41,
+    action, operation_id: 'synthetic:terminal', request_hash: 'd'.repeat(64) };
+}
+
+function terminalReceipt(request, schema = 'np-operation-refusal-v1') {
+  return { ...request, schema: 'np-operation-terminal-v1',
+    outcome: schema === 'np-operation-refusal-v1' ? 'not-committed' : 'committed', result_schema: schema };
+}
+
+for (const missing of [['publish_posts'], ['upload_files'], ['publish_posts', 'upload_files']]) {
+  test(`paired terminal cold recovery with missing ${missing.join(' and ')} preserves ordinary write gates`, async t => {
+    const capabilities = { edit_posts: true, publish_posts: true, upload_files: true };
+    for (const name of missing) capabilities[name] = false;
+    const fixture = await pairedFixture(t, ({ res, body, discovery, route }) => {
+      if (!/\/operation-(end|status)$/u.test(route)) return sendJson(res, 500, {});
+      sendJson(res, 200, terminalReceipt(body ?? terminalRequest(discovery.site.id)));
+    }, discovery => ({ ...discovery,
+      features: { operation_end: true, operation_status: true },
+      versions: { operation_end_request: 'np-operation-end-request-v1', operation_terminal: 'np-operation-terminal-v1' },
+      internal_renderer: { available: false },
+    }), capabilities);
+    const request = terminalRequest(pairedDiscovery(fixture.siteUrl + '/').site.id);
+    assert.deepEqual(await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+      terminalReceipt(request));
+    const endClient = createPairedWordPressClient(baseClientOptions(fixture.siteUrl, fixture.clientOptions));
+    assert.deepEqual(await endClient.endOperation(request), terminalReceipt(request));
+    assert.equal(fixture.requests.length, 6);
+    assert.ok(fixture.requests.every(entry => entry.route !== '/'));
+    const original = workRequest(request.site);
+    const publish = { ...original, schema: 'np-qualified-publication-request-v1', action: 'publish-work',
+      content: null, preview_receipt: 'synthetic-bound-receipt' };
+    const media = { schema: 'np-media-upload-request-v1', action: 'upload-image', site: request.site, actor: 23, post: 41,
+      operation_id: 'synthetic:image', expected_epoch: 0, expected_revision: 0, base: original.base,
+      mime: 'image/png', bytes: 'YWJj', length: 3,
+      sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' };
+    for (const client of [fixture.client, endClient]) {
+      for (const [method, intent] of [['adoptWork', original], ['publish', publish], ['uploadImage', media]]) {
+        await assert.rejects(client[method](intent, pairedRequestHash(intent)),
+          error => error.code === 'MISSING_CAPABILITY' && !error.dispatched);
+      }
+      await assert.rejects(client.probe(), error => error.code === 'MISSING_CAPABILITY');
+    }
+    assert.deepEqual(fixture.requests.filter(entry => entry.method !== 'GET').map(entry => entry.route),
+      ['/notepress/v1/posts/41/operation-end']);
+    assert.equal(fixture.requests.filter(entry => entry.route.endsWith('/operation-status')).length, 1);
+  });
+}
+
+test('paired terminal cold recovery requires primitive current edit_posts and bound core identity', async t => {
+  for (const editPosts of [false, undefined, 'true', 1, []]) {
+    const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 500, {}),
+      discovery => discovery, { edit_posts: editPosts, publish_posts: true, upload_files: true });
+    const request = terminalRequest(pairedDiscovery(fixture.siteUrl + '/').site.id);
+    await assert.rejects(fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+      error => error.code === 'MISSING_CAPABILITY' && error.capability === 'edit_posts' && !error.dispatched);
+    await assert.rejects(fixture.client.endOperation(request),
+      error => error.code === 'MISSING_CAPABILITY' && error.capability === 'edit_posts' && !error.dispatched);
+    assert.equal(fixture.requests.length, 4);
+    assert.ok(fixture.requests.every(entry => entry.method === 'GET' && !entry.route.endsWith('/operation-status')));
+  }
+  for (const transform of [
+    discovery => ({ ...discovery, actor: '23' }),
+    discovery => ({ ...discovery, actor: 24 }),
+    discovery => ({ ...discovery, site: pairedDiscovery('https://foreign.invalid/').site }),
+  ]) {
+    const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 500, {}), transform);
+    const request = terminalRequest(pairedDiscovery(fixture.siteUrl + '/').site.id);
+    await assert.rejects(fixture.client.endOperation(request),
+      error => ['PAIRED_IDENTITY_MISMATCH', 'INVALID_RESPONSE'].includes(error.code) && !error.indeterminate);
+    assert.equal(fixture.requests.length, 2);
+    assert.ok(fixture.requests.every(entry => entry.method === 'GET'));
+  }
+});
+
+test('paired terminal binding cannot satisfy ordinary service discovery or replace a pinned actor', async t => {
+  let ordinaryDiscovery = false;
+  let crossed = false;
+  const fixture = await pairedFixture(t, ({ res, discovery }) =>
+    sendJson(res, 200, terminalReceipt(terminalRequest(discovery.site.id))), discovery => {
+    if (!ordinaryDiscovery) return { ...discovery, features: { operation_end: true, operation_status: true } };
+    return { ...discovery, actor: crossed ? 24 : 23 };
+  });
+  const request = terminalRequest(pairedDiscovery(fixture.siteUrl + '/').site.id);
+  await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action);
+  const original = workRequest(request.site);
+  await assert.rejects(fixture.client.adoptWork(original, pairedRequestHash(original)),
+    error => error.code === 'PAIRED_PROTOCOL_UNSUPPORTED');
+  assert.ok(fixture.requests.every(entry => entry.method === 'GET'));
+  ordinaryDiscovery = true;
+  crossed = true;
+  await assert.rejects(fixture.client.probe(), error => error.code === 'PAIRED_IDENTITY_MISMATCH');
+  crossed = false;
+  assert.equal((await fixture.client.probe()).ownerID, 23);
+  assert.deepEqual(await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+    terminalReceipt(request));
+  assert.ok(fixture.requests.every(entry => entry.method === 'GET'));
+});
+
+for (const firstBinding of ['terminal', 'ordinary']) {
+  test(`paired author pin rejects consistent core and discovery switch after ${firstBinding} binding`, async t => {
+    let actor = 23;
+    const fixture = await pairedFixture(t, ({ res, discovery }) =>
+      sendJson(res, 200, { ...terminalReceipt(terminalRequest(discovery.site.id)), actor }),
+    discovery => ({ ...discovery, actor }), undefined, () => actor);
+    const request = terminalRequest(pairedDiscovery(fixture.siteUrl + '/').site.id);
+    if (firstBinding === 'terminal') {
+      assert.equal((await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action)).actor, 23);
+    } else {
+      assert.equal((await fixture.client.probe()).ownerID, 23);
+    }
+    actor = 24;
+    await assert.rejects(fixture.client.probe(), error => error.code === 'PAIRED_IDENTITY_MISMATCH');
+    await assert.rejects(fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+      error => error.code === 'INVALID_RESPONSE' && !error.indeterminate);
+    actor = 23;
+    assert.equal((await fixture.client.probe()).ownerID, 23);
+    assert.equal((await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action)).actor, 23);
+    assert.ok(fixture.requests.every(entry => entry.method === 'GET'));
+  });
+}
+
+test('paired terminal end and status preserve the original tuple and strictly map action outcomes', async t => {
+  const sent = [];
+  let resultSchema = 'np-operation-refusal-v1';
+  const fixture = await pairedFixture(t, ({ req, res, body, route, discovery }) => {
+    const request = terminalRequest(discovery.site.id);
+    if (route.endsWith('/operation-status')) {
+      assert.equal(req.method, 'GET');
+      assert.equal(body, undefined);
+      const query = new URL(req.url, 'https://fixture.invalid').searchParams;
+      assert.deepEqual([...query.keys()].sort(), ['action', 'operation_id', 'request_hash', 'rest_route']);
+      request.action = query.get('action');
+      assert.equal(query.get('operation_id'), request.operation_id);
+      assert.equal(query.get('request_hash'), request.request_hash);
+    } else {
+      assert.equal(route, '/notepress/v1/posts/41/operation-end');
+      assert.equal(req.method, 'POST');
+      assert.deepEqual(body, { ...request, action: body.action });
+      request.action = body.action;
+    }
+    sent.push(route);
+    sendJson(res, 200, terminalReceipt(request, resultSchema));
+  });
+  const { site } = await fixture.client.probe();
+  for (const [action, schema] of [['adopt-work', 'np-work-result-v1'], ['save-work', 'np-work-result-v1'],
+    ['reconcile-work', 'np-reconciliation-result-v1'], ['release-work', 'np-owner-result-v1'],
+    ['publish-work', 'np-publication-result-v1'], ['publish-work', 'np-qualified-publication-result-v1'],
+    ['save-work', 'np-operation-refusal-v1']]) {
+    const request = terminalRequest(site.id, action);
+    const before = structuredClone(request);
+    resultSchema = schema;
+    const expected = terminalReceipt(request, schema);
+    assert.deepEqual(await fixture.client.endOperation(request), expected);
+    assert.deepEqual(await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, action), expected);
+    assert.deepEqual(request, before);
+    assert.equal(Object.keys(expected).length, 9);
+  }
+  assert.equal(sent.length, 14);
+  assert.ok(sent.every(route => /\/operation-(end|status)$/u.test(route)));
+});
+
+test('paired terminal rejects wrong types identities extra keys and schema outcome pairs after exactly one POST', async t => {
+  let mutate = value => value;
+  const fixture = await pairedFixture(t, ({ res, body, discovery }) => {
+    sendJson(res, 200, mutate(terminalReceipt(body ?? terminalRequest(discovery.site.id))));
+  });
+  const { site } = await fixture.client.probe();
+  const request = terminalRequest(site.id);
+  const mutations = [
+    value => ({ ...value, actor: '23' }), value => ({ ...value, post: '41' }),
+    value => ({ ...value, actor: 24 }), value => ({ ...value, post: 42 }),
+    value => ({ ...value, site: 'np-home-sha256:' + 'e'.repeat(64) }),
+    value => ({ ...value, operation_id: 1 }), value => ({ ...value, operation_id: 'other' }),
+    value => ({ ...value, action: ['adopt-work'] }), value => ({ ...value, action: 'save-work' }),
+    value => ({ ...value, request_hash: 'e'.repeat(64) }), value => ({ ...value, request_hash: [] }),
+    value => ({ ...value, schema: 'np-work-result-v1' }),
+    value => ({ ...value, title: 'must not expose content' }),
+    value => { const result = { ...value }; delete result.outcome; return result; },
+    value => ({ ...value, outcome: 'committed' }),
+    value => ({ ...value, result_schema: 'np-work-result-v1' }),
+    value => ({ ...value, outcome: 'committed', result_schema: 'np-owner-result-v1' }),
+    value => ({ ...value, outcome: 'committed', result_schema: 'np-draft-result-v1' }),
+    value => ({ ...value, outcome: 'committed', result_schema: 'np-media-upload-result-v1' }),
+    value => ({ ...value, outcome: 'unknown' }),
+  ];
+  for (const change of mutations) {
+    mutate = change;
+    const before = fixture.requests.length;
+    await assert.rejects(fixture.client.endOperation(request), error =>
+      error.code === 'INVALID_RESPONSE' && error.dispatched && error.indeterminate);
+    assert.equal(fixture.requests.length, before + 1);
+    await assert.rejects(fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+      error => error.code === 'INVALID_RESPONSE' && error.dispatched && !error.indeterminate);
+    assert.equal(fixture.requests.length, before + 2);
+  }
+  assert.ok(fixture.requests.slice(3).every(request => /\/operation-(end|status)$/u.test(request.route)));
+});
+
+test('paired terminal invalid input is rejected before dispatch including boxed actions and numeric identities', async t => {
+  const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 500, {}));
+  const { site } = await fixture.client.probe();
+  const request = terminalRequest(site.id);
+  for (const patch of [{ action: ['adopt-work'] }, { action: new String('adopt-work') },
+    { action: 'create-draft' }, { action: 'upload-image' }, { actor: '23' }, { post: '41' }, { post: 0 },
+    { post: Number.MAX_SAFE_INTEGER + 1 }, { request_hash: 'D'.repeat(64) }, { request_hash: [] },
+    { operation_id: 1 }, { operation_id: '' }, { site: 1 }, { actor: 24 }, { extra: true }]) {
+    await assert.rejects(fixture.client.endOperation({ ...request, ...patch }),
+      error => error.code === 'INVALID_ARGUMENT' && !error.dispatched);
+  }
+  for (const [post, operation, hash, action] of [[0, request.operation_id, request.request_hash, request.action],
+    [41, 1, request.request_hash, request.action], [41, request.operation_id, request.request_hash, ['adopt-work']],
+    [41, request.operation_id, request.request_hash, 'abandon-upload']]) {
+    await assert.rejects(fixture.client.getOperationStatus(post, operation, hash, action),
+      error => error.code === 'INVALID_ARGUMENT' && !error.dispatched);
+  }
+  assert.equal(fixture.requests.length, 3);
+});
+
+test('paired terminal requires explicit feature and version discovery before sending', async t => {
+  for (const [group, key] of [['features', 'operation_end'], ['features', 'operation_status'],
+    ['versions', 'operation_terminal'], ['versions', 'operation_end_request']]) {
+    const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 500, {}),
+      discovery => ({ ...discovery, [group]: { ...discovery[group], [key]: group === 'features' ? false : 'future' } }));
+    await assert.rejects(fixture.client.endOperation(terminalRequest(pairedDiscovery(fixture.siteUrl + '/').site.id)),
+      error => error.code === 'PAIRED_PROTOCOL_UNSUPPORTED' && !error.dispatched);
+    assert.equal(fixture.requests.length, 2);
+    assert.ok(fixture.requests.every(request => request.method === 'GET'));
+  }
+});
+
+test('paired terminal unknown POST is never repeated and recovery uses only the original status', async t => {
+  let failure = 'disconnect';
+  const fixture = await pairedFixture(t, ({ req, res, body, discovery, route }) => {
+    if (route.endsWith('/operation-end')) {
+      if (failure === 'disconnect') return req.socket.destroy();
+      return sendJson(res, 503, { code: 'notepress_internal_pending' });
+    }
+    assert.equal(route, '/notepress/v1/posts/41/operation-status');
+    assert.equal(body, undefined);
+    if (failure === 'missing') return sendJson(res, 503, { code: 'notepress_internal_pending' });
+    sendJson(res, 200, terminalReceipt(terminalRequest(discovery.site.id)));
+  });
+  const { site } = await fixture.client.probe();
+  const request = terminalRequest(site.id);
+  await assert.rejects(fixture.client.endOperation(request), error => error.dispatched && error.indeterminate);
+  assert.equal(fixture.requests.filter(request => request.method === 'POST').length, 1);
+  assert.deepEqual(await fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+    terminalReceipt(request));
+  failure = 'missing';
+  await assert.rejects(fixture.client.getOperationStatus(41, request.operation_id, request.request_hash, request.action),
+    error => error.code === 'HTTP_ERROR' && !error.indeterminate);
+  assert.equal(fixture.requests.filter(request => request.method === 'POST').length, 1);
+  await assert.rejects(fixture.client.endOperation({ ...request, operation_id: 'synthetic:explicit-second' }),
+    error => error.code === 'HTTP_ERROR' && error.dispatched && error.indeterminate);
+  assert.equal(fixture.requests.filter(request => request.method === 'POST').length, 2);
+  assert.equal(fixture.requests.length, 7);
+});
 
 test('paired discovery pins configured HTTPS home and core actor without trusting legacy version slots', async t => {
   const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 404, {}));
