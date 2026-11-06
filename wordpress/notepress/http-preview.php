@@ -10,9 +10,19 @@ defined('ABSPATH') || exit;
 $notepress_preview_application_actor = 0;
 $notepress_preview_primary_request = null;
 
+const ROUTES = [
+    'work' => ['GET' => 'read_work', 'PUT' => 'write_work'],
+    'preview' => ['POST' => 'preview'],
+    'prepare' => ['POST' => 'prepare_work'],
+    'adopt' => ['POST' => 'write_work'],
+    'reconcile' => ['POST' => 'write_work'],
+    'release' => ['POST' => 'write_work'],
+    'publish' => ['POST' => 'write_work'],
+];
+
 function selected_route($route) {
     return is_string($route) &&
-        preg_match('~\A/notepress/v1/posts/[1-9][0-9]*/(?:work|preview)/?\z~i', $route);
+        preg_match('~\A/notepress/v1/posts/[1-9][0-9]*/(?:work|preview|prepare|adopt|reconcile|release|publish)/?\z~i', $route);
 }
 
 function no_store() {
@@ -33,8 +43,8 @@ function permission($request) {
     }
     $route = $request->get_url_params();
     $post_id = (int) ($route['id'] ?? 0);
-    $operation = $request->get_method() === 'POST' ? 'preview' : 'work';
-    if ((string) $post_id !== ($route['id'] ?? null) ||
+    $operation = basename($request->get_route());
+    if (!isset(ROUTES[$operation][$request->get_method()]) || (string) $post_id !== ($route['id'] ?? null) ||
         $request->get_route() !== '/notepress/v1/posts/' . $post_id . '/' . $operation ||
         $notepress_preview_primary_request !== $request ||
         ($wp->query_vars['rest_route'] ?? null) !== $request->get_route() ||
@@ -49,7 +59,7 @@ function permission($request) {
         ($wp_rest_auth_cookie !== true || !is_string($nonce) || !wp_verify_nonce($nonce, 'wp_rest'))) {
         return new \WP_Error('notepress_http_authentication', 'Core application-password or header-nonce authentication required.', ['status' => 403]);
     }
-    if ($operation === 'work' && $request->get_body() !== '') {
+    if ($request->get_method() === 'GET' && $request->get_body() !== '') {
         return new \WP_Error('notepress_http_body', 'GET requests must have no body.', ['status' => 400]);
     }
     return true;
@@ -58,6 +68,78 @@ function permission($request) {
 function read_work($request) {
     return \NotePress\PairedWork\read_work(\NotePress\site_binding()['id'],
         (int) $request->get_url_params()['id']);
+}
+
+function work_input($request) {
+    if (($request->get_content_type()['value'] ?? '') !== 'application/json') {
+        throw new Failure('http_json_required', 400);
+    }
+    $input = $request->get_json_params();
+    if (!is_array($input) || ($input['site'] ?? null) !== \NotePress\site_binding()['id'] ||
+        ($input['actor'] ?? null) !== get_current_user_id() ||
+        ($input['post'] ?? null) !== (int) $request->get_url_params()['id']) {
+        throw new Failure('binding_forbidden', 403);
+    }
+    return $input;
+}
+
+function prepare_work($request) {
+    try {
+        $input = work_input($request);
+        if (!keys_equal($input, ['action', 'actor', 'base', 'content', 'expected_epoch', 'expected_revision',
+                'operation_id', 'post', 'schema', 'site']) ||
+            $input['schema'] !== 'np-work-prepare-request-v1' ||
+            !in_array($input['action'], ['adopt-work', 'save-work', 'reconcile-work'], true)) {
+            throw new Failure('http_prepare_invalid', 422);
+        }
+        $input['schema'] = 'np-work-request-v1';
+        $input['expected_content_digest'] = 'np-content-v2:sha256:' . str_repeat('0', 64);
+        \NotePress\PairedWork\request_hash($input);
+        $current = checked(\NotePress\PairedWork\read_work($input['site'], $input['post']));
+        if ($current['authority']['writer_epoch'] !== $input['expected_epoch'] ||
+            $current['authority']['revision'] !== $input['expected_revision']) {
+            throw new Failure('preparation_state_conflict', 409);
+        }
+        $active = $current['authority']['state'] === 'active';
+        if (($active && $input['action'] === 'adopt-work') || (!$active && $input['action'] !== 'adopt-work')) {
+            throw new Failure('adoption_required', 409);
+        }
+        if ($current['current']['fingerprint'] !== $input['base'] ||
+            ($input['action'] === 'save-work' && $current['comparison'] !== 'matches')) {
+            throw new Failure('base_conflict', 409);
+        }
+        if ($input['action'] === 'reconcile-work' && $current['comparison'] !== 'changed') {
+            throw new Failure('reconciliation_not_required', 409);
+        }
+        $prepared = checked(\NotePress\Content\prepare($input['site'], $input['post'], $input['content']));
+        $again = checked(\NotePress\PairedWork\read_work($input['site'], $input['post']));
+        $fresh = checked(\NotePress\Content\prepare($input['site'], $input['post'], $input['content']));
+        if (\NotePress\Storage\encode($current) !== \NotePress\Storage\encode($again) ||
+            \NotePress\Storage\encode($prepared) !== \NotePress\Storage\encode($fresh)) {
+            throw new Failure('preparation_unstable', 409);
+        }
+        $input['expected_content_digest'] = $prepared['content_digest'];
+        return ['schema' => 'np-work-preparation-v1', 'request' => $input,
+            'request_hash' => \NotePress\PairedWork\request_hash($input), 'write_authorized' => false];
+    } catch (\Throwable $failure) {
+        return $failure instanceof \NotePress\PairedWork\ValidationFailure ?
+            $failure->error : \NotePress\Storage\error($failure);
+    }
+}
+
+function write_work($request) {
+    try {
+        $input = work_input($request);
+        $action = ['work' => 'save-work', 'adopt' => 'adopt-work', 'reconcile' => 'reconcile-work',
+            'release' => 'release-work', 'publish' => 'publish-work'][basename($request->get_route())] ?? null;
+        $schema = $action === 'publish-work' ? 'np-qualified-publication-request-v1' : 'np-work-request-v1';
+        if (($input['action'] ?? null) !== $action || ($input['schema'] ?? null) !== $schema) {
+            throw new Failure('http_action', 422);
+        }
+        return \NotePress\PairedWork\save_work($input);
+    } catch (\Throwable $failure) {
+        return \NotePress\Storage\error($failure);
+    }
 }
 
 function document($preview) {
@@ -155,8 +237,12 @@ function register_hooks() {
         if ($notepress_preview_primary_request === null) {
             $notepress_preview_primary_request = $request;
         }
-        if (selected_route($request->get_route()) && strlen($request->get_body()) > 8192) {
-            return new \WP_Error('notepress_http_limit', 'Request exceeds the preview input limit.', ['status' => 413]);
+        $operation = basename($request->get_route());
+        $large = ($request->get_method() === 'PUT' && $operation === 'work') ||
+            ($request->get_method() === 'POST' && in_array($operation, ['prepare', 'adopt', 'reconcile'], true));
+        $limit = $large ? 2097152 : ($operation === 'publish' ? 16384 : 8192);
+        if (selected_route($request->get_route()) && strlen($request->get_body()) > $limit) {
+            return new \WP_Error('notepress_http_limit', 'Request exceeds the operation input limit.', ['status' => 413]);
         }
         return $result;
     }, PHP_INT_MIN, 3);
@@ -165,11 +251,13 @@ function register_hooks() {
         if (selected_route($wp->query_vars['rest_route'] ?? null)) {
             no_store();
         }
-        foreach (['work' => ['GET', 'read_work'], 'preview' => ['POST', 'preview']] as $route => [$method, $callback]) {
-            register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)/' . $route, [
-                'methods' => $method, 'callback' => __NAMESPACE__ . '\\' . $callback,
-                'permission_callback' => __NAMESPACE__ . '\\permission',
-            ]);
+        foreach (ROUTES as $route => $methods) {
+            foreach ($methods as $method => $callback) {
+                register_rest_route('notepress/v1', '/posts/(?P<id>[1-9][0-9]*)/' . $route, [
+                    'methods' => $method, 'callback' => __NAMESPACE__ . '\\' . $callback,
+                    'permission_callback' => __NAMESPACE__ . '\\permission',
+                ]);
+            }
         }
     });
     add_filter('rest_pre_serve_request', static function ($served, $response, $request, $server) {
