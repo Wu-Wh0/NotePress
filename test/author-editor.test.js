@@ -84,7 +84,8 @@ function editor(options = {}) {
     window: { addEventListener: (name, callback) => events.set(name, callback) },
     location: { origin, assign: (url) => navigations.push(url) }, notePressPreview: { ...activeBinding,
       editor: `${origin}/wp-admin/edit.php?page=notepress-preview`,
-      rest: options.rest ?? `${origin}/wp-json/notepress/v1/`, nonce: 'TESTONLY-nonce' },
+      rest: options.rest ?? `${origin}/wp-json/notepress/v1/`, nonce: 'TESTONLY-nonce',
+      canUpload: options.canUpload !== false },
     navigator: { locks: options.noLocks ? undefined : { request: async (key, flags, callback) => {
       assert.equal(key, activeSlot);
       assert.equal(flags.ifAvailable, true);
@@ -100,9 +101,14 @@ function editor(options = {}) {
         if (options.storageFailWrite) throw new Error('TESTONLY quota');
         storage.set(key, value);
       },
-      removeItem: (key) => { assert(holding, 'journal clear escaped its lock'); storage.delete(key); },
+      removeItem: (key) => {
+        assert(holding, 'journal clear escaped its lock');
+        if (options.storageFailClear?.()) throw new Error('TESTONLY clear failed');
+        storage.delete(key);
+      },
     },
     TextEncoder, TextDecoder, URL, AbortController, Uint8Array,
+    btoa: (value) => Buffer.from(value, 'binary').toString('base64'),
     structuredClone: (value) => into(value),
     crypto: { subtle: options.noCrypto ? undefined : (options.subtle ?? crypto.webcrypto.subtle),
       getRandomValues: (buffer) => { buffer.set(Array.from({ length: buffer.length }, (_, index) => index)); return buffer; } },
@@ -124,6 +130,11 @@ function editor(options = {}) {
         throw new Error('unexpected creation route');
       }
       if (route === 'work' && !request.method) return response(options.state ? await options.state(current) : current);
+      if (['media', 'media-abandon'].includes(route)) {
+        assert(holding, 'media escaped the selected article lock');
+        assert.equal(JSON.parse(storage.get(activeSlot)).action, 'upload-image', 'media preceded durable identity');
+        return (route === 'media' ? options.media : options.abandon)(JSON.parse(request.body), response);
+      }
       if (route === 'prepare') return response(await (options.prepare ?? prepare)(JSON.parse(request.body), prepare));
       if (route === operation) return options.operation ? response(await options.operation()) :
         response({ code: 'notepress_pending' }, false);
@@ -150,6 +161,228 @@ function editor(options = {}) {
 }
 const targets = (client) => client.calls.filter(({ url, request }) =>
   request.method && !url.endsWith('/prepare') && !url.endsWith('/preview'));
+const mediaHash = 'f1ef9fd73995ad0e15ae33caa462f842e4ac1c10ec597868dcf837c65992afe9';
+const imageRecord = () => ({ ...record(), action: 'upload-image', request_hash: mediaHash });
+const imageMetadata = () => ({
+  schema: 'np-media-upload-request-v1', action: 'upload-image', ...binding, operation_id: operation,
+  expected_epoch: 1, expected_revision: 1, base, mime: 'image/png', length: 3,
+  sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+});
+const canonicalMedia = (value) => {
+  if (value === null || typeof value === 'boolean') return JSON.stringify(value);
+  if (typeof value !== 'object') return JSON.stringify(String(value));
+  if (Array.isArray(value)) return `[${value.map(canonicalMedia).join(',')}]`;
+  return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalMedia(value[key])}`).join(',')}}`;
+};
+const imageResult = () => {
+  const media = { id: 901, owner: binding.actor, mime: 'image/png' };
+  return { schema: 'np-media-upload-result-v1', action: 'upload-image', ...binding,
+    operation_id: operation, request_hash: mediaHash, request: imageMetadata(), attachment: 901,
+    reference: 'notepress-media:901', media,
+    media_digest: `np-media-upload-v1:sha256:${crypto.createHash('sha256').update(canonicalMedia(media)).digest('hex')}` };
+};
+const imageAbandoned = () => ({ schema: 'np-media-abandoned-result-v1', action: 'abandon-upload',
+  ...binding, operation_id: operation, request_hash: mediaHash, attachment: null, files_may_remain: true });
+const selectImage = (client, extra = {}) => {
+  const file = { name: 'PRIVATE-filename.png', type: 'image/png', size: 3,
+    arrayBuffer: async () => Uint8Array.from(Buffer.from('abc')).buffer, ...extra };
+  client.element('author-image').files = [file];
+  client.element('author-image').listeners.get('change')();
+  return file;
+};
+
+test('image selection is read-only and PHP metadata hash precedes one upload and exact-result insertion', async () => {
+  const client = editor({ media: async (body, response) => {
+    assert.deepEqual(body, { ...imageMetadata(), bytes: 'YWJj' });
+    assert.deepEqual(JSON.parse(client.storage.get(slot)), imageRecord());
+    assert.equal(client.storage.get(slot).includes('PRIVATE'), false);
+    assert.equal(client.storage.get(slot).includes('bytes'), false);
+    return response({ schema: 'TESTONLY-ignore-upload-response' });
+  }, operation: async () => imageResult() });
+  await client.ready();
+  selectImage(client);
+  assert.equal(targets(client).length, 0);
+  assert.equal(client.storage.has(slot), false);
+  await client.click('author-upload');
+  assert.equal(targets(client).length, 1);
+  assert.match(targets(client)[0].url, /\/media$/);
+  assert.equal(client.storage.has(slot), false);
+  assert.equal(client.element('author-markdown').value, 'Saved source\n\n![](notepress-media:901)\n');
+  assert.equal(client.element('author-publish').disabled, true);
+  assert.match(client.element('preview-status').textContent, /尚未保存或发布/);
+});
+
+test('contributors, invalid files and changed permissions never read or journal an upload intent', async () => {
+  for (const options of [{ canUpload: false }, { storageFailWrite: true }]) {
+    const client = editor(options);
+    await client.ready();
+    let reads = 0;
+    selectImage(client, { arrayBuffer: async () => { reads++; return Uint8Array.from([1, 2, 3]).buffer; } });
+    if (options.canUpload === false) assert.equal(client.element('author-upload').disabled, true);
+    await client.click('author-upload');
+    assert.equal(reads, options.canUpload === false ? 0 : 1);
+    assert.equal(targets(client).length, 0);
+    assert.equal(client.storage.has(slot), false);
+  }
+  for (const extra of [{ size: 0 }, { size: 5242881 }, { type: 'image/gif' }]) {
+    const client = editor();
+    await client.ready();
+    selectImage(client, { ...extra, arrayBuffer: () => { throw new Error('invalid file was read'); } });
+    await client.click('author-upload');
+    assert.equal(targets(client).length, 0);
+    assert.equal(client.storage.has(slot), false);
+  }
+  const gate = deferred();
+  const client = editor();
+  await client.ready();
+  let reading = false;
+  selectImage(client, { arrayBuffer: async () => { reading = true; return gate.promise; } });
+  const upload = client.click('author-upload');
+  await until(() => reading);
+  client.context.notePressPreview.canUpload = false;
+  gate.resolve(Uint8Array.from([1, 2, 3]).buffer);
+  await upload;
+  assert.equal(targets(client).length, 0);
+  assert.equal(client.storage.has(slot), false);
+});
+
+test('file reading cannot persist a stale image intent after typing, reselection or a competing record', async () => {
+  for (const change of ['typing', 'file', 'record']) {
+    const gate = deferred();
+    const client = editor();
+    await client.ready();
+    let reading = false;
+    selectImage(client, { arrayBuffer: async () => { reading = true; return gate.promise; } });
+    const upload = client.click('author-upload');
+    await until(() => reading);
+    if (change === 'typing') client.edit('markdown', 'New typing');
+    if (change === 'file') selectImage(client);
+    if (change === 'record') client.storage.set(slot, JSON.stringify(record()));
+    gate.resolve(Uint8Array.from(Buffer.from('abc')).buffer);
+    await upload;
+    assert.equal(targets(client).length, 0);
+    assert.equal(client.storage.has(slot), change === 'record');
+    if (change === 'record') assert.deepEqual(JSON.parse(client.storage.get(slot)), record());
+  }
+});
+
+test('typing during image upload preserves text and requires explicit verified insertion', async () => {
+  const gate = deferred();
+  const client = editor({ media: async (_body, response) => { await gate.promise; return response(imageResult()); },
+    operation: async () => imageResult() });
+  await client.ready();
+  selectImage(client);
+  const upload = client.click('author-upload');
+  await until(() => targets(client).length === 1);
+  client.edit('markdown', 'Keep these later words');
+  gate.resolve();
+  await upload;
+  assert.equal(client.element('author-markdown').value, 'Keep these later words');
+  assert.deepEqual(JSON.parse(client.storage.get(slot)), imageRecord());
+  assert.equal(client.element('author-insert').disabled, false);
+  await client.click('author-insert');
+  assert.equal(client.element('author-markdown').value, 'Keep these later words\n\n![](notepress-media:901)\n');
+  assert.equal(client.storage.has(slot), false);
+  assert.equal(targets(client).length, 1);
+});
+
+test('cold image recovery reads only original result until explicit insertion and does not duplicate its reference', async () => {
+  const client = editor({ storage: new Map([[slot, JSON.stringify(imageRecord())]]),
+    operation: async () => imageResult() });
+  await client.ready();
+  assert.equal(client.element('author-markdown').value, 'Saved source');
+  assert.equal(client.element('author-save').disabled, true);
+  assert.equal(client.element('author-image-recovery').hidden, false);
+  assert.equal(client.element('author-retry').disabled, true);
+  client.edit('markdown', 'Existing ![](notepress-media:901) text');
+  await client.click('author-insert');
+  assert.equal(client.element('author-markdown').value, 'Existing ![](notepress-media:901) text');
+  assert.equal(client.storage.has(slot), false);
+  assert.equal(targets(client).length, 0);
+});
+
+test('unread image response stays pending without resend and explicit ending clears only original confirmed fence', async () => {
+  let ended = false;
+  const client = editor({
+    media: async () => { throw new Error('TESTONLY unread'); },
+    operation: async () => { if (!ended) throw new Error('TESTONLY unknown'); return imageAbandoned(); },
+    abandon: async (body, response) => {
+      assert.deepEqual(body, { schema: 'np-media-abandon-request-v1', ...binding,
+        operation_id: operation, request_hash: mediaHash });
+      ended = true;
+      return response({ schema: 'TESTONLY-ignore-ending-response' });
+    },
+  });
+  await client.ready();
+  selectImage(client);
+  await client.click('author-upload');
+  assert.deepEqual(JSON.parse(client.storage.get(slot)), imageRecord());
+  assert.equal(client.element('author-retry').disabled, true);
+  await client.click('author-retry');
+  assert.equal(targets(client).length, 1);
+  await client.click('author-abandon');
+  assert.equal(targets(client).length, 2);
+  assert.match(targets(client)[1].url, /\/media-abandon$/);
+  assert.equal(client.storage.has(slot), false);
+  assert.equal(client.element('author-markdown').value, 'Saved source');
+  assert.equal(client.element('author-save').disabled, true);
+  assert.match(client.element('preview-status').textContent, /文件可能残留/);
+});
+
+test('image lookup rejects changed result links, metadata, manifests and false abandonment without clearing', async () => {
+  for (const change of [{ actor: 99 }, { reference: 'https://example.test/image' },
+    { request_hash: 'd'.repeat(64) }, { attachment: 9007199254740992 },
+    { request: { ...imageMetadata(), length: 4 } },
+    { request: { ...imageMetadata(), expected_epoch: '1' } },
+    { media: { ...imageResult().media, owner: 99 } },
+    { media_digest: 'np-media-upload-v1:sha256:' + '0'.repeat(64) }, { extra: true },
+    { ...imageAbandoned(), files_may_remain: false }]) {
+    const client = editor({ storage: new Map([[slot, JSON.stringify(imageRecord())]]),
+      operation: async () => change.schema === 'np-media-abandoned-result-v1' ? change : ({ ...imageResult(), ...change }) });
+    await client.ready();
+    assert.deepEqual(JSON.parse(client.storage.get(slot)), imageRecord());
+    assert.equal(client.element('author-insert').disabled, true);
+    assert.equal(client.element('author-markdown').value, 'Saved source');
+    assert.equal(targets(client).length, 0);
+  }
+});
+
+test('cross-tab change during original image lookup preserves the newer record and text', async () => {
+  const gate = deferred();
+  const client = editor({ media: async (_body, response) => response(imageResult()),
+    operation: async () => { await gate.promise; return imageResult(); } });
+  await client.ready();
+  selectImage(client);
+  const upload = client.click('author-upload');
+  await until(() => client.calls.some(({ url }) => url.includes('/operations/')));
+  const newer = { ...record(), operation_id: 'ui-newer' };
+  client.storage.set(slot, JSON.stringify(newer));
+  client.events.get('storage')({ key: slot });
+  gate.resolve();
+  await upload;
+  assert.deepEqual(JSON.parse(client.storage.get(slot)), newer);
+  assert.equal(client.element('author-markdown').value, 'Saved source');
+  assert.equal(client.element('author-insert').disabled, true);
+  assert.equal(targets(client).length, 1);
+});
+
+test('failed journal clear preserves the accepted image and explicit insertion cannot append it twice', async () => {
+  let failClear = true;
+  const client = editor({ storageFailClear: () => failClear,
+    media: async (_body, response) => response(imageResult()), operation: async () => imageResult() });
+  await client.ready();
+  selectImage(client);
+  await client.click('author-upload');
+  const inserted = client.element('author-markdown').value;
+  assert.equal(inserted, 'Saved source\n\n![](notepress-media:901)\n');
+  assert.deepEqual(JSON.parse(client.storage.get(slot)), imageRecord());
+  assert.equal(client.element('author-save').disabled, true);
+  failClear = false;
+  await client.click('author-insert');
+  assert.equal(client.element('author-markdown').value, inserted);
+  assert.equal(client.storage.has(slot), false);
+  assert.equal(targets(client).length, 1);
+});
 
 test('query-style core REST recovery keeps request hash outside the route', async () => {
   const client = editor({ rest: `${origin}/index.php?rest_route=/notepress/v1/`, operation: async () => result() });

@@ -264,6 +264,7 @@ function page() {
     wp_add_inline_script('notepress-preview', 'const notePressPreview = ' . wp_json_encode([
         'rest' => rest_url('notepress/v1/'), 'nonce' => wp_create_nonce('wp_rest'),
         'site' => \NotePress\site_binding()['id'], 'actor' => get_current_user_id(), 'post' => $post_id,
+        'canUpload' => current_user_can('upload_files'),
         'editor' => add_query_arg('page', 'notepress-preview', admin_url('edit.php')),
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';', 'before');
     if ($new) {
@@ -291,6 +292,14 @@ function page() {
         '<p><label for="notepress-author-markdown">Markdown 正文</label>' .
         '<textarea id="notepress-author-markdown" class="large-text code" rows="20"></textarea></p>' .
         '<p id="notepress-author-terms"></p></fieldset>' .
+        '<p><label for="notepress-author-image">添加图片（PNG/JPEG，最多 5 MiB）</label> ' .
+        '<input id="notepress-author-image" type="file" accept="image/png,image/jpeg" disabled> ' .
+        '<button type="button" class="button" id="notepress-author-upload" disabled>上传并插入</button></p>' .
+        (current_user_can('upload_files') ? '' : '<p class="description">当前账号没有上传图片的权限。</p>') .
+        '<div id="notepress-author-image-recovery" hidden>' .
+        '<p id="notepress-author-image-reference"></p>' .
+        '<button type="button" class="button" id="notepress-author-insert" disabled>插入已上传图片</button> ' .
+        '<button type="button" class="button" id="notepress-author-abandon" disabled>结束这次上传</button></div>' .
         '<p><button type="button" class="button" id="notepress-author-check">检查变化</button> ' .
         '<button type="button" class="button" id="notepress-author-load" disabled>使用服务器工作稿</button> ' .
         '<button type="button" class="button button-primary" id="notepress-author-save" disabled>保存工作稿</button> ' .
