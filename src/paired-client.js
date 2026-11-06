@@ -1,0 +1,309 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const { createWordPressClient, createRestConnection, WordPressClientError } = require('./wordpress-client');
+
+const SITE = /^np-home-sha256:[a-f0-9]{64}$/u;
+const BASE = /^np-native-state-v1:sha256:[a-f0-9]{64}$/u;
+const CONTENT = /^np-content-v2:sha256:[a-f0-9]{64}$/u;
+const HASH = /^[a-f0-9]{64}$/u;
+const OPERATION = /^[A-Za-z0-9._:-]{1,64}$/u;
+const WORK_KEYS = ['schema', 'action', 'site', 'actor', 'post', 'operation_id',
+  'expected_epoch', 'expected_revision', 'expected_content_digest', 'base', 'content'];
+const FEATURES = ['list_posts', 'operation_read', 'work_read', 'prepare_work', 'adopt_work',
+  'save_work', 'reconcile_work', 'release_work', 'create_draft', 'preview', 'preview_receipt', 'publish', 'media_write'];
+const VERSIONS = {
+  work_state: 'np-work-state-v1', work_preparation: 'np-work-preparation-v1',
+  work_preparation_request: 'np-work-prepare-request-v1', operation_result: 'np-work-result-v1',
+  owner_operation_result: 'np-owner-result-v1', operation_refusal_result: 'np-operation-refusal-v1',
+  draft_request: 'np-draft-request-v1', draft_operation_result: 'np-draft-result-v1',
+  media_upload_request: 'np-media-upload-request-v1', media_upload_result: 'np-media-upload-result-v1',
+  media_abandoned_result: 'np-media-abandoned-result-v1', reconciliation_operation_result: 'np-reconciliation-result-v1',
+  publication_operation_result: 'np-publication-result-v1',
+  http_preview: 'np-http-preview-v1', preview_document: 'np-preview-document-v1',
+  preview_qualification: 'np-preview-v1', qualified_publication_operation_result: 'np-qualified-publication-result-v1',
+};
+const RESULT_SCHEMAS = new Set(['np-work-result-v1', 'np-owner-result-v1', 'np-reconciliation-result-v1',
+  'np-publication-result-v1', 'np-qualified-publication-result-v1', 'np-draft-result-v1', 'np-media-upload-result-v1',
+  'np-media-abandoned-result-v1', 'np-operation-refusal-v1']);
+
+function plain(value) {
+  return value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+function requireInput(condition) {
+  if (!condition) throw new WordPressClientError('Paired request is invalid', { code: 'INVALID_ARGUMENT' });
+}
+
+function requireResponse(condition, write = false) {
+  if (!condition) throw new WordPressClientError('Paired response could not be verified', {
+    code: 'INVALID_RESPONSE', dispatched: true, indeterminate: write,
+  });
+}
+
+function integer(value, minimum = 0) {
+  return Number.isSafeInteger(value) && value >= minimum;
+}
+
+function keys(value, names) {
+  return plain(value) && JSON.stringify(Object.keys(value).sort()) === JSON.stringify([...names].sort());
+}
+
+function canonical(value, depth = 0) {
+  requireInput(depth <= 32);
+  if (value === null || typeof value === 'boolean') return String(value);
+  if (typeof value === 'number') {
+    requireInput(Number.isSafeInteger(value));
+    value = String(value);
+  }
+  if (typeof value === 'string') {
+    requireInput(Buffer.from(value, 'utf8').toString('utf8') === value);
+    return '"' + value.replace(/\r\n?/gu, '\n').replace(/[\x00-\x1f"\\]/gu, character =>
+      character === '"' ? '\\"' : character === '\\' ? '\\\\' :
+        `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`) + '"';
+  }
+  if (Array.isArray(value)) {
+    requireInput(Object.keys(value).length === value.length &&
+      Object.keys(value).every((key, index) => key === String(index)));
+    return '[' + value.map(entry => canonical(entry, depth + 1)).join(',') + ']';
+  }
+  requireInput(plain(value));
+  const names = Object.keys(value).sort();
+  requireInput(names.every(name => /^[\x20-\x7e]*$/u.test(name)));
+  return '{' + names.map(name => canonical(name, depth + 1) + ':' + canonical(value[name], depth + 1)).join(',') + '}';
+}
+
+function pairedRequestHash(request) {
+  requireInput(plain(request) && ['np-work-request-v1', 'np-qualified-publication-request-v1',
+    'np-draft-request-v1', 'np-media-upload-request-v1'].includes(request.schema));
+  const metadata = { ...request };
+  if (request.schema === 'np-media-upload-request-v1') delete metadata.bytes;
+  return crypto.createHash('sha256').update(canonical(metadata), 'utf8').digest('hex');
+}
+
+function copy(value) {
+  canonical(value);
+  return JSON.parse(JSON.stringify(value));
+}
+
+function contentInput(value) {
+  return keys(value, ['markdown', 'title', 'excerpt', 'terms']) &&
+    ['markdown', 'title', 'excerpt'].every(name => typeof value[name] === 'string') &&
+    keys(value.terms, ['category', 'post_tag']) && ['category', 'post_tag'].every(name =>
+      Array.isArray(value.terms[name]) && value.terms[name].every(term => integer(term, 1)));
+}
+
+function createPairedWordPressClient(options) {
+  const fixed = { ...options };
+  if (Buffer.isBuffer(fixed.trustedCa)) fixed.trustedCa = Buffer.from(fixed.trustedCa);
+  const native = createWordPressClient(fixed);
+  const { origin, basePath, requestJson } = createRestConnection(fixed);
+  let binding;
+  let pending;
+  const route = value => '/notepress/v1/' + value;
+
+  async function probe() {
+    const [identity, discovery] = await Promise.all([
+      native.probe(), requestJson({ route: route('capabilities') }),
+    ]);
+    if (discovery?.protocol?.version !== '1-controlled-candidate' ||
+        discovery.protocol.mode !== 'paired-controlled' ||
+        !FEATURES.every(name => discovery.features?.[name] === true) ||
+        !Object.entries(VERSIONS).every(([name, version]) => discovery.versions?.[name] === version) ||
+        discovery.internal_renderer?.available !== true) {
+      throw new WordPressClientError('A compatible paired WordPress plugin is required', {
+        code: 'PAIRED_PROTOCOL_UNSUPPORTED',
+      });
+    }
+    const site = discovery.site;
+    requireResponse(plain(site) && site.kind === 'home-url-bound' && typeof site.home_url === 'string' &&
+      SITE.test(site.id) && site.id === 'np-home-sha256:' +
+        crypto.createHash('sha256').update(site.home_url, 'utf8').digest('hex'));
+    let home;
+    try { home = new URL(site.home_url); } catch { requireResponse(false); }
+    requireResponse(home.protocol === 'https:' && !home.username && !home.password && !home.search && !home.hash &&
+      site.home_url === `${origin}${basePath}/`);
+    if (identity.ownerID !== discovery.actor || (binding &&
+        (binding.site.id !== site.id || binding.ownerID !== discovery.actor))) {
+      throw new WordPressClientError('Paired author or site identity changed', { code: 'PAIRED_IDENTITY_MISMATCH' });
+    }
+    binding = { ownerID: identity.ownerID, site: { ...site }, capabilities: { ...identity.capabilities } };
+    return copy(binding);
+  }
+
+  async function identity() {
+    if (binding) return binding;
+    if (!pending) pending = probe().finally(() => { pending = null; });
+    await pending;
+    return binding;
+  }
+
+  function boundResponse(value, current, post, write = false) {
+    requireResponse(plain(value) && value.site === current.site.id &&
+      value.actor === current.ownerID && value.post === post, write);
+  }
+
+  async function intent(value, schema, action) {
+    const request = copy(value);
+    const current = await identity();
+    requireInput(plain(request) && request.schema === schema && request.site === current.site.id &&
+      request.actor === current.ownerID && integer(request.post, action === 'create-draft' ? 0 : 1) &&
+      typeof request.operation_id === 'string' && OPERATION.test(request.operation_id) &&
+      (action === undefined || request.action === action));
+    return { request, current };
+  }
+
+  function result(value, current, request, hash, schemas, create = false, write = false) {
+    boundResponse(value, current, create ? value?.post : request.post, write);
+    requireResponse(schemas.includes(value.schema) && value.operation_id === request.operation_id &&
+      value.request_hash === hash && (request.action === undefined || value.action === request.action) &&
+      (create ? integer(value.post, value.schema === 'np-operation-refusal-v1' ? 0 : 1) : true), write);
+    return value;
+  }
+
+  async function write(value, hash, { endpoint, schema, action, results, create = false }) {
+    requireInput(typeof hash === 'string' && HASH.test(hash));
+    const { request, current } = await intent(value, schema, action);
+    requireInput(pairedRequestHash(request) === hash);
+    if (create) {
+      requireInput(keys(request, ['schema', 'action', 'site', 'actor', 'post', 'operation_id', 'title']) &&
+        request.post === 0 && typeof request.title === 'string' && request.title.trim() !== '');
+    } else if (schema !== 'np-media-upload-request-v1') {
+      requireInput(keys(request, schema === 'np-qualified-publication-request-v1' ?
+        [...WORK_KEYS, 'preview_receipt'] : WORK_KEYS) &&
+        integer(request.expected_epoch) && integer(request.expected_revision) && BASE.test(request.base) &&
+        CONTENT.test(request.expected_content_digest) &&
+        (['release-work', 'publish-work'].includes(action) ? request.content === null : contentInput(request.content)));
+      if (action === 'publish-work') requireInput(typeof request.preview_receipt === 'string' && request.preview_receipt.length <= 16384);
+    } else {
+      requireInput(keys(request, ['schema', 'action', 'site', 'actor', 'post', 'operation_id', 'expected_epoch',
+        'expected_revision', 'base', 'mime', 'length', 'sha256', 'bytes']) &&
+        integer(request.expected_epoch) && integer(request.expected_revision) && BASE.test(request.base) &&
+        ['image/png', 'image/jpeg'].includes(request.mime) && integer(request.length, 1) &&
+        request.length <= 5242880 && HASH.test(request.sha256) && typeof request.bytes === 'string' &&
+        request.bytes.length <= 6990508);
+      const bytes = Buffer.from(request.bytes, 'base64');
+      requireInput(bytes.toString('base64') === request.bytes && bytes.length === request.length &&
+        crypto.createHash('sha256').update(bytes).digest('hex') === request.sha256);
+    }
+    const response = await requestJson({ route: route(create ? 'posts' : `posts/${request.post}/${endpoint}`),
+      method: endpoint === 'work' ? 'PUT' : 'POST', jsonBody: request });
+    return result(response, current, request, hash, results, create, true);
+  }
+
+  return {
+    probe,
+    async listPosts({ page = 1, perPage = 20 } = {}) {
+      requireInput(integer(page, 1) && integer(perPage, 1) && perPage <= 100);
+      const current = await identity();
+      const response = await requestJson({ route: route('posts'), query: { page, per_page: perPage } });
+      requireResponse(plain(response) && response.site?.id === current.site.id && response.actor === current.ownerID &&
+        response.page === page && response.per_page === perPage && integer(response.total) &&
+        integer(response.total_pages) && Array.isArray(response.items) && response.items.length <= perPage &&
+        response.items.every(item => plain(item) && integer(item.id, 1) && item.owner === current.ownerID &&
+          item.type === 'post' && ['draft', 'publish'].includes(item.status) && typeof item.title === 'string'));
+      return response;
+    },
+    async getWork(post) {
+      requireInput(integer(post, 1));
+      const current = await identity();
+      const response = await requestJson({ route: route(`posts/${post}/work`) });
+      boundResponse(response, current, post);
+      requireResponse(response.schema === 'np-work-state-v1' && response.write_authorized === false &&
+        ['unmanaged', 'active', 'released'].includes(response.authority?.state) &&
+        integer(response.authority.writer_epoch) && integer(response.authority.revision) &&
+        response.current?.schema === 'np-native-state-v1' && BASE.test(response.current.fingerprint) &&
+        plain(response.current.snapshot?.native) &&
+        ['baseline-required', 'matches', 'changed'].includes(response.comparison) &&
+        (response.work === null || (plain(response.work) && response.work.schema === 'np-work-version-v1' &&
+          response.work.site === current.site.id && response.work.actor === current.ownerID && response.work.post === post &&
+          integer(response.work.writer_epoch, 1) && integer(response.work.revision, 1) &&
+          OPERATION.test(response.work.operation_id) && CONTENT.test(response.work.content_digest) &&
+          BASE.test(response.work.base) && response.work.content?.schema === 'np-content-v2' &&
+          ['markdown', 'title', 'excerpt', 'html'].every(name => typeof response.work.content[name] === 'string'))));
+      requireResponse(response.authority.state === 'unmanaged' ?
+        response.work === null && response.authority.writer_epoch === 0 && response.authority.revision === 0 :
+        response.work !== null && response.work.revision === response.authority.revision &&
+          response.authority.writer_epoch === response.work.writer_epoch +
+            (response.authority.state === 'released' ? 1 : 0));
+      return response;
+    },
+    async prepareWork(value) {
+      const { request, current } = await intent(value, 'np-work-prepare-request-v1');
+      requireInput(['adopt-work', 'save-work', 'reconcile-work'].includes(request.action) &&
+        keys(request, WORK_KEYS.filter(name => name !== 'expected_content_digest')) &&
+        integer(request.expected_epoch) && integer(request.expected_revision) &&
+        BASE.test(request.base) && contentInput(request.content));
+      const response = await requestJson({ route: route(`posts/${request.post}/prepare`),
+        method: 'POST', jsonBody: request });
+      const prepared = response?.request;
+      requireResponse(response?.schema === 'np-work-preparation-v1' && response.write_authorized === false &&
+        keys(prepared, WORK_KEYS) && prepared.schema === 'np-work-request-v1' &&
+        integer(prepared.expected_epoch) && integer(prepared.expected_revision) &&
+        prepared.site === current.site.id && prepared.actor === current.ownerID && prepared.post === request.post &&
+        prepared.operation_id === request.operation_id &&
+        contentInput(prepared.content) && CONTENT.test(prepared.expected_content_digest) && HASH.test(response.request_hash));
+      const original = { ...prepared, schema: request.schema };
+      delete original.expected_content_digest;
+      requireResponse(canonical(original) === canonical(request) && pairedRequestHash(prepared) === response.request_hash);
+      return response;
+    },
+    async getPreview(value) {
+      const request = copy(value);
+      const current = await identity();
+      requireInput(keys(request, ['schema', 'site', 'actor', 'post', 'writer_epoch', 'revision',
+        'work_operation', 'base', 'content_digest']) && request.schema === 'np-preview-request-v1' &&
+        request.site === current.site.id && request.actor === current.ownerID && integer(request.post, 1) &&
+        integer(request.writer_epoch, 1) && integer(request.revision, 1) &&
+        OPERATION.test(request.work_operation) && BASE.test(request.base) && CONTENT.test(request.content_digest));
+      const response = await requestJson({ route: route(`posts/${request.post}/preview`),
+        method: 'POST', jsonBody: request });
+      const preview = response?.preview;
+      requireResponse(response?.schema === 'np-http-preview-v1' && response.document_version === 'np-preview-document-v1' &&
+        response.write_authorized === false && typeof response.document === 'string' &&
+        preview?.schema === 'np-preview-v1' && typeof preview.html === 'string' &&
+        typeof preview.receipt === 'string' && plain(preview.claims) &&
+        ['site', 'actor', 'post', 'writer_epoch', 'revision', 'work_operation', 'base', 'content_digest']
+          .every(name => preview.claims[name] === request[name]) &&
+        preview.claims.html_hash === crypto.createHash('sha256').update(preview.html).digest('hex'));
+      return response;
+    },
+    adoptWork: (request, hash) => write(request, hash, { endpoint: 'adopt', schema: 'np-work-request-v1',
+      action: 'adopt-work', results: ['np-work-result-v1'] }),
+    saveWork: (request, hash) => write(request, hash, { endpoint: 'work', schema: 'np-work-request-v1',
+      action: 'save-work', results: ['np-work-result-v1'] }),
+    reconcileWork: (request, hash) => write(request, hash, { endpoint: 'reconcile', schema: 'np-work-request-v1',
+      action: 'reconcile-work', results: ['np-reconciliation-result-v1'] }),
+    releaseWork: (request, hash) => write(request, hash, { endpoint: 'release', schema: 'np-work-request-v1',
+      action: 'release-work', results: ['np-owner-result-v1'] }),
+    publish: (request, hash) => write(request, hash, { endpoint: 'publish', schema: 'np-qualified-publication-request-v1',
+      action: 'publish-work', results: ['np-qualified-publication-result-v1'] }),
+    createDraft: (request, hash) => write(request, hash, { endpoint: 'posts', schema: 'np-draft-request-v1',
+      action: 'create-draft', results: ['np-draft-result-v1'], create: true }),
+    uploadImage: (request, hash) => write(request, hash, { endpoint: 'media', schema: 'np-media-upload-request-v1',
+      action: 'upload-image', results: ['np-media-upload-result-v1'] }),
+    async getOperation(post, operation, hash) {
+      requireInput(integer(post, 1) && typeof operation === 'string' && OPERATION.test(operation) &&
+        typeof hash === 'string' && HASH.test(hash));
+      const current = await identity();
+      const response = await requestJson({ route: route(`posts/${post}/operations/${operation}`),
+        query: { request_hash: hash } });
+      return result(response, current, { post, operation_id: operation }, hash, [...RESULT_SCHEMAS]);
+    },
+    async getCreationResult(operation, hash) {
+      requireInput(typeof operation === 'string' && OPERATION.test(operation) && typeof hash === 'string' && HASH.test(hash));
+      const current = await identity();
+      const response = await requestJson({ route: route(`operations/${operation}`), query: { request_hash: hash } });
+      return result(response, current, { operation_id: operation }, hash, ['np-draft-result-v1', 'np-operation-refusal-v1'], true);
+    },
+    async abandonImage(value) {
+      const { request, current } = await intent(value, 'np-media-abandon-request-v1');
+      requireInput(keys(request, ['schema', 'site', 'actor', 'post', 'operation_id', 'request_hash']) && HASH.test(request.request_hash));
+      const response = await requestJson({ route: route(`posts/${request.post}/media-abandon`), method: 'POST', jsonBody: request });
+      return result(response, current, request, request.request_hash,
+        ['np-media-upload-result-v1', 'np-media-abandoned-result-v1'], false, true);
+    },
+  };
+}
+
+module.exports = { createPairedWordPressClient, pairedRequestHash };

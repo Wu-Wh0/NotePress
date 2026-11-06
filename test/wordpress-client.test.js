@@ -8,6 +8,8 @@ const path = require('node:path');
 const { after, before, test } = require('node:test');
 const { URL } = require('node:url');
 const { createWordPressClient } = require('../src/wordpress-client');
+const { createPairedWordPressClient, pairedRequestHash } = require('../src/paired-client');
+const crypto = require('node:crypto');
 
 let fixtureDir;
 let certPem;
@@ -65,6 +67,311 @@ function sendJson(res, status, body, headers = {}) {
 function baseClientOptions(siteUrl, clientOptions) {
   return { siteUrl, ...clientOptions };
 }
+
+function pairedDiscovery(home) {
+  return {
+    site: { kind: 'home-url-bound', home_url: home,
+      id: 'np-home-sha256:' + crypto.createHash('sha256').update(home).digest('hex') },
+    actor: 23, protocol: { version: '1-controlled-candidate', mode: 'paired-controlled' },
+    features: Object.fromEntries(['list_posts', 'operation_read', 'work_read', 'prepare_work', 'adopt_work',
+      'save_work', 'reconcile_work', 'release_work', 'create_draft', 'preview', 'preview_receipt', 'publish', 'media_write']
+      .map(name => [name, true])),
+    versions: {
+      fingerprint: null, content: null, render: null,
+      work_state: 'np-work-state-v1', work_preparation: 'np-work-preparation-v1',
+      work_preparation_request: 'np-work-prepare-request-v1', operation_result: 'np-work-result-v1',
+      owner_operation_result: 'np-owner-result-v1', operation_refusal_result: 'np-operation-refusal-v1',
+      draft_request: 'np-draft-request-v1', draft_operation_result: 'np-draft-result-v1',
+      media_upload_request: 'np-media-upload-request-v1', media_upload_result: 'np-media-upload-result-v1',
+      media_abandoned_result: 'np-media-abandoned-result-v1', reconciliation_operation_result: 'np-reconciliation-result-v1',
+      publication_operation_result: 'np-publication-result-v1',
+      http_preview: 'np-http-preview-v1', preview_document: 'np-preview-document-v1',
+      preview_qualification: 'np-preview-v1', qualified_publication_operation_result: 'np-qualified-publication-result-v1',
+    },
+    internal_renderer: { available: true, missing: [] },
+  };
+}
+
+async function pairedFixture(t, respond, transform = discovery => discovery) {
+  const requests = [];
+  const fixture = await startServer((req, res) => {
+    const route = routeOf(req);
+    const discovery = pairedDiscovery(`https://${req.headers.host}/subsite/`);
+    requests.push({ route, method: req.method, url: req.url, authorization: req.headers.authorization });
+    if (route === '/') return sendJson(res, 200, { routes: { '/wp/v2/posts': {}, '/wp/v2/media': {} } });
+    if (route === '/wp/v2/users/me') return sendJson(res, 200, {
+      id: 23, capabilities: { publish_posts: true, upload_files: true },
+    });
+    if (route === '/notepress/v1/capabilities') return sendJson(res, 200, transform(discovery));
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => {
+      const raw = Buffer.concat(chunks).toString('utf8');
+      respond({ req, res, route, discovery, body: raw ? JSON.parse(raw) : undefined });
+    });
+  });
+  t.after(() => closeServer(fixture.server));
+  return { ...fixture, requests, client: createPairedWordPressClient(baseClientOptions(fixture.siteUrl, fixture.clientOptions)) };
+}
+
+function workRequest(site, action = 'adopt-work') {
+  return {
+    schema: 'np-work-request-v1', action, site, actor: 23, post: 41, operation_id: 'synthetic:work',
+    expected_epoch: 0, expected_revision: 0, expected_content_digest: 'np-content-v2:sha256:' + 'b'.repeat(64),
+    base: 'np-native-state-v1:sha256:' + 'c'.repeat(64),
+    content: { markdown: '中文😀\r\n\t"\\\0', title: '标题', excerpt: '', terms: { post_tag: [], category: [2, 3] } },
+  };
+}
+
+test('paired discovery pins configured HTTPS home and core actor without trusting legacy version slots', async t => {
+  const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 404, {}));
+  const identity = await fixture.client.probe();
+  assert.equal(identity.ownerID, 23);
+  assert.equal(identity.site.home_url, fixture.siteUrl + '/');
+  assert.equal(identity.site.id, pairedDiscovery(fixture.siteUrl + '/').site.id);
+  assert.equal(fixture.requests.length, 3);
+  assert.ok(fixture.requests.every(request => request.url.startsWith('/subsite/index.php?rest_route=')));
+  assert.ok(fixture.requests.every(request => request.authorization ===
+    `Basic ${Buffer.from('synthetic-author:synthetic-secret').toString('base64')}`));
+  for (const request of fixture.requests) assert.ok(!request.url.includes('synthetic-secret'));
+});
+
+test('paired discovery refuses unsupported service, renderer, feature, version, site and actor without native writes', async t => {
+  const mutations = [
+    discovery => ({ ...discovery, protocol: null }),
+    discovery => ({ ...discovery, features: { ...discovery.features, publish: false } }),
+    discovery => ({ ...discovery, versions: { ...discovery.versions, work_state: 'future' } }),
+    discovery => ({ ...discovery, internal_renderer: { available: false } }),
+    discovery => ({ ...discovery, actor: 24 }),
+    discovery => ({ ...discovery, site: { ...discovery.site, id: 'np-home-sha256:' + '0'.repeat(64) } }),
+    discovery => ({ ...discovery, site: pairedDiscovery('https://foreign.invalid/').site }),
+  ];
+  for (const mutate of mutations) {
+    const fixture = await pairedFixture(t, ({ res }) => sendJson(res, 500, {}), mutate);
+    await assert.rejects(fixture.client.probe(), error =>
+      ['PAIRED_PROTOCOL_UNSUPPORTED', 'PAIRED_IDENTITY_MISMATCH', 'INVALID_RESPONSE'].includes(error.code));
+    assert.ok(fixture.requests.every(request => request.method === 'GET'));
+  }
+});
+
+test('paired prepare preserves the original frozen request and verifies its derived digest and hash', async t => {
+  let corrupt = false;
+  const fixture = await pairedFixture(t, ({ res, body }) => {
+    const request = { ...body, schema: 'np-work-request-v1', expected_content_digest: 'np-content-v2:sha256:' + 'b'.repeat(64) };
+    if (corrupt) request.content.title = 'unapproved replacement';
+    sendJson(res, 200, { schema: 'np-work-preparation-v1', request, request_hash: pairedRequestHash(request),
+      write_authorized: false });
+  });
+  const { site } = await fixture.client.probe();
+  const request = workRequest(site.id);
+  request.schema = 'np-work-prepare-request-v1';
+  delete request.expected_content_digest;
+  const original = JSON.parse(JSON.stringify(request));
+  const prepared = await fixture.client.prepareWork(request);
+  assert.equal(prepared.request.schema, 'np-work-request-v1');
+  assert.equal(prepared.request_hash, pairedRequestHash(prepared.request));
+  assert.deepEqual(request, original);
+  corrupt = true;
+  await assert.rejects(fixture.client.prepareWork(request), error => error.code === 'INVALID_RESPONSE');
+  assert.equal(fixture.requests.filter(entry => entry.route.endsWith('/prepare')).length, 2);
+  assert.ok(fixture.requests.every(entry => !entry.route.endsWith('/adopt')));
+});
+
+test('paired prepare refuses numeric operation IDs that collide with the original string canonical hash', async t => {
+  let numeric = false;
+  const fixture = await pairedFixture(t, ({ res, body }) => {
+    const request = { ...body, schema: 'np-work-request-v1',
+      operation_id: numeric ? 1 : body.operation_id, expected_content_digest: 'np-content-v2:sha256:' + 'b'.repeat(64) };
+    sendJson(res, 200, { schema: 'np-work-preparation-v1', request,
+      request_hash: pairedRequestHash(request), write_authorized: false });
+  });
+  const { site } = await fixture.client.probe();
+  const request = { ...workRequest(site.id), schema: 'np-work-prepare-request-v1', operation_id: '1' };
+  delete request.expected_content_digest;
+  const prepared = await fixture.client.prepareWork(request);
+  assert.equal(prepared.request.operation_id, '1');
+  assert.equal(pairedRequestHash(prepared.request), pairedRequestHash({ ...prepared.request, operation_id: 1 }));
+  numeric = true;
+  await assert.rejects(fixture.client.prepareWork(request), error =>
+    error.code === 'INVALID_RESPONSE' && error.indeterminate === false);
+  assert.equal(fixture.requests.filter(entry => entry.route.endsWith('/prepare')).length, 2);
+  assert.ok(fixture.requests.every(entry => !entry.route.endsWith('/adopt')));
+});
+
+test('paired writes reject changed intent before dispatch and classify mismatched acknowledgements as unknown', async t => {
+  let wire;
+  const fixture = await pairedFixture(t, ({ res, body, req }) => {
+    wire = body;
+    assert.equal(req.method, 'POST');
+    sendJson(res, 200, { ...body, schema: 'np-work-result-v1',
+      post: 42, request_hash: pairedRequestHash(body) });
+  });
+  const { site } = await fixture.client.probe();
+  const request = workRequest(site.id);
+  const hash = pairedRequestHash(request);
+  await assert.rejects(fixture.client.adoptWork({ ...request, actor: '23' }, hash),
+    error => error.code === 'INVALID_ARGUMENT' && error.dispatched === false);
+  await assert.rejects(fixture.client.adoptWork({ ...request, content: { ...request.content, title: 'changed' } }, hash),
+    error => error.code === 'INVALID_ARGUMENT' && error.dispatched === false);
+  const promise = fixture.client.adoptWork(request, hash);
+  request.content.title = 'changed after call';
+  await assert.rejects(promise, error => error.code === 'INVALID_RESPONSE' && error.dispatched && error.indeterminate);
+  assert.equal(wire.content.title, '标题');
+  assert.equal(fixture.requests.filter(entry => entry.method === 'POST').length, 1);
+});
+
+test('paired recovery uses the original operation and hash after one uncertain write without replay', async t => {
+  let original;
+  const fixture = await pairedFixture(t, ({ res, req, route, body }) => {
+    if (req.method === 'POST') {
+      original = { schema: 'np-work-result-v1', action: body.action, site: body.site, actor: body.actor, post: body.post,
+        operation_id: body.operation_id, request_hash: pairedRequestHash(body), revision: 1 };
+      return req.socket.destroy();
+    }
+    assert.equal(route, '/notepress/v1/posts/41/operations/synthetic:work');
+    assert.equal(new URL(req.url, 'https://fixture.invalid').searchParams.get('request_hash'), original.request_hash);
+    sendJson(res, 200, original);
+  });
+  const { site } = await fixture.client.probe();
+  const request = workRequest(site.id);
+  const hash = pairedRequestHash(request);
+  await assert.rejects(fixture.client.adoptWork(request, hash), error =>
+    error.code === 'TRANSPORT_ERROR' && error.dispatched && error.indeterminate);
+  assert.deepEqual(await fixture.client.getOperation(41, request.operation_id, hash), original);
+  assert.equal(fixture.requests.filter(entry => entry.method === 'POST').length, 1);
+  assert.equal(fixture.requests.filter(entry => entry.route.includes('/operations/')).length, 1);
+});
+
+test('paired list and selected-work reads preserve pagination and reject crossed object identity', async t => {
+  let crossed = false;
+  const fixture = await pairedFixture(t, ({ req, res, route, discovery }) => {
+    if (route === '/notepress/v1/posts') {
+      const query = new URL(req.url, 'https://fixture.invalid').searchParams;
+      assert.equal(query.get('page'), '2');
+      assert.equal(query.get('per_page'), '1');
+      return sendJson(res, 200, { site: discovery.site, actor: 23, page: 2, per_page: 1,
+        total: 2, total_pages: 2, items: [{ id: 41, title: 'selected', owner: 23, type: 'post', status: 'draft' }] });
+    }
+    sendJson(res, 200, { schema: 'np-work-state-v1', site: discovery.site.id, actor: 23, post: crossed ? 42 : 41,
+      authority: { state: 'unmanaged', writer_epoch: 0, revision: 0 }, work: null, comparison: 'baseline-required',
+      current: { schema: 'np-native-state-v1', fingerprint: 'np-native-state-v1:sha256:' + 'c'.repeat(64),
+        snapshot: { native: { post_type: 'post', post_author: 23 } } }, public_source: null, write_authorized: false });
+  });
+  const listing = await fixture.client.listPosts({ page: 2, perPage: 1 });
+  assert.deepEqual(listing.items.map(item => item.id), [41]);
+  const state = await fixture.client.getWork(41);
+  assert.equal(state.work, null);
+  assert.equal(state.comparison, 'baseline-required');
+  crossed = true;
+  await assert.rejects(fixture.client.getWork(41), error => error.code === 'INVALID_RESPONSE');
+});
+
+test('paired canonical rejects non-JSON, unsafe numbers, invalid Unicode and sparse or deep structures', () => {
+  const request = workRequest('np-home-sha256:' + 'a'.repeat(64));
+  for (const value of [1.5, Number.MAX_SAFE_INTEGER + 1, NaN, undefined, new Date(), '\ud800',
+    { '中文': 'invalid key' }, [1, , 3]]) {
+    assert.throws(() => pairedRequestHash({ ...request, content: value }), error => error.code === 'INVALID_ARGUMENT');
+  }
+  let deep = null;
+  for (let index = 0; index < 33; index += 1) deep = [deep];
+  assert.throws(() => pairedRequestHash({ ...request, content: deep }), error => error.code === 'INVALID_ARGUMENT');
+  assert.equal(pairedRequestHash(request), pairedRequestHash({ ...request, actor: '23',
+    content: { ...request.content, markdown: request.content.markdown.replace(/\r\n/gu, '\n') } }));
+});
+
+test('paired request hashes match independent PHP vectors for Unicode, control bytes, integers and media metadata', () => {
+  const site = 'np-home-sha256:' + 'a'.repeat(64);
+  const request = { ...workRequest(site), operation_id: 'synthetic:001' };
+  assert.equal(pairedRequestHash(request), '61a1bbb56a12ce78d857e3fbca9972d2170aa6e3947b1c2ee8e6d00b03e65851');
+  assert.equal(pairedRequestHash({ schema: 'np-draft-request-v1', action: 'create-draft', site,
+    actor: 23, post: 0, operation_id: 'synthetic:draft', title: '新文章\r标题' }),
+  '4a331094bda19a3c506ea6f2b2e2098a61b25f686600739047ae8b3db7ae7f57');
+  const media = { schema: 'np-media-upload-request-v1', action: 'upload-image', site, actor: 23, post: 41,
+    operation_id: 'synthetic:image', expected_epoch: 1, expected_revision: 2,
+    base: request.base, mime: 'image/png', length: 3,
+    sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad', bytes: 'YWJj' };
+  assert.equal(pairedRequestHash(media), '797494b28722e32220021f713a6331c80493b6ab64123104a62ab334f629cbaf');
+  assert.equal(pairedRequestHash(media), pairedRequestHash({ ...media, bytes: 'ZGlmZmVyZW50' }));
+});
+
+test('paired explicit write actions use their controlled routes, methods and original hashes', async t => {
+  const schemas = { adopt: 'np-work-result-v1', work: 'np-work-result-v1', reconcile: 'np-reconciliation-result-v1',
+    release: 'np-owner-result-v1', publish: 'np-qualified-publication-result-v1', media: 'np-media-upload-result-v1',
+    'media-abandon': 'np-media-abandoned-result-v1', posts: 'np-draft-result-v1' };
+  const sent = [];
+  const fixture = await pairedFixture(t, ({ req, res, body, route }) => {
+    const endpoint = route.split('/').at(-1);
+    sent.push({ endpoint, method: req.method, body });
+    const hash = endpoint === 'media-abandon' ? body.request_hash : pairedRequestHash(body);
+    sendJson(res, 200, { schema: schemas[endpoint], site: body.site, actor: body.actor,
+      post: endpoint === 'posts' ? 51 : body.post, action: body.action ?? 'abandon-upload',
+      operation_id: body.operation_id, request_hash: hash });
+  });
+  const { site } = await fixture.client.probe();
+  for (const [method, action] of [['adoptWork', 'adopt-work'], ['saveWork', 'save-work'],
+    ['reconcileWork', 'reconcile-work'], ['releaseWork', 'release-work'], ['publish', 'publish-work']]) {
+    const request = workRequest(site.id, action);
+    if (['release-work', 'publish-work'].includes(action)) request.content = null;
+    if (action === 'publish-work') {
+      request.schema = 'np-qualified-publication-request-v1';
+      request.preview_receipt = 'synthetic-bound-receipt';
+    }
+    const hash = pairedRequestHash(request);
+    const result = await fixture.client[method](request, hash);
+    assert.equal(result.request_hash, hash);
+    assert.equal(result.action, action);
+  }
+  const draft = { schema: 'np-draft-request-v1', action: 'create-draft', site: site.id, actor: 23,
+    post: 0, operation_id: 'synthetic:draft', title: 'SIMULATED' };
+  assert.equal((await fixture.client.createDraft(draft, pairedRequestHash(draft))).post, 51);
+  const media = { schema: 'np-media-upload-request-v1', action: 'upload-image', site: site.id, actor: 23, post: 41,
+    operation_id: 'synthetic:image', expected_epoch: 0, expected_revision: 0, base: workRequest(site.id).base,
+    mime: 'image/png', bytes: 'YWJj', length: 3,
+    sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' };
+  const hash = pairedRequestHash(media);
+  await fixture.client.uploadImage(media, hash);
+  const before = sent.length;
+  await assert.rejects(fixture.client.uploadImage({ ...media, bytes: 'ZGVm' }, hash),
+    error => error.code === 'INVALID_ARGUMENT' && !error.dispatched);
+  assert.equal(sent.length, before);
+  const abandoned = await fixture.client.abandonImage({ schema: 'np-media-abandon-request-v1', site: site.id, actor: 23,
+    post: 41, operation_id: media.operation_id, request_hash: hash });
+  assert.equal(abandoned.operation_id, media.operation_id);
+  assert.equal(abandoned.request_hash, hash);
+  assert.deepEqual(sent.map(({ endpoint, method }) => [endpoint, method]), [
+    ['adopt', 'POST'], ['work', 'PUT'], ['reconcile', 'POST'], ['release', 'POST'], ['publish', 'POST'],
+    ['posts', 'POST'], ['media', 'POST'], ['media-abandon', 'POST'],
+  ]);
+});
+
+test('paired preview checks frozen claims and HTML hash and abort never dispatches a following write', async t => {
+  let corrupt = false;
+  const fixture = await pairedFixture(t, ({ res, body }) => {
+    const html = '<p>SIMULATED</p>';
+    sendJson(res, 200, { schema: 'np-http-preview-v1', document_version: 'np-preview-document-v1',
+      document: '<!doctype html><html></html>', write_authorized: false, preview: {
+        schema: 'np-preview-v1', receipt: 'synthetic', html, claims: { ...body,
+          post: corrupt ? 42 : body.post, html_hash: crypto.createHash('sha256').update(html).digest('hex') },
+      } });
+  });
+  const { site } = await fixture.client.probe();
+  const request = { schema: 'np-preview-request-v1', site: site.id, actor: 23, post: 41, writer_epoch: 1,
+    revision: 1, work_operation: 'synthetic:work', base: workRequest(site.id).base,
+    content_digest: workRequest(site.id).expected_content_digest };
+  assert.equal((await fixture.client.getPreview(request)).preview.html, '<p>SIMULATED</p>');
+  corrupt = true;
+  await assert.rejects(fixture.client.getPreview(request), error => error.code === 'INVALID_RESPONSE');
+  const abort = new AbortController();
+  const abortedClient = createPairedWordPressClient({ ...baseClientOptions(fixture.siteUrl, fixture.clientOptions),
+    signal: abort.signal });
+  await abortedClient.probe();
+  abort.abort();
+  const before = fixture.requests.length;
+  const input = workRequest(site.id);
+  await assert.rejects(abortedClient.adoptWork(input, pairedRequestHash(input)), error =>
+    error.code === 'ABORTED' && !error.dispatched && !error.indeterminate);
+  assert.equal(fixture.requests.length, before);
+});
 
 test('probe authenticates only in the header and verifies native REST routes/capabilities', async (t) => {
   const seen = [];

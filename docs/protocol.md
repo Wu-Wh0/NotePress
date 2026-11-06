@@ -1732,3 +1732,34 @@ Explicit ending uses the original identity/hash and still requires GET
 confirmation. A completed upload remains available for explicit insertion; an
 abandoned result clears only its exact record and requires a fresh article check.
 There is no automatic re-upload, orphan cleanup, replacement or extra journal.
+
+## Desktop paired transport
+
+The desktop paired client verifies the core authenticated author against the
+NotePress actor, the controlled protocol and required capability/version fields,
+and the available internal renderer. The configured HTTPS origin and installation
+path remain fixed. For this first client slice, `site.home_url` must exactly equal
+that configured base with one trailing slash, and `site.id` must match the SHA-256
+of the original home URL string. Split home/API installation paths are refused.
+Legacy null `fingerprint`, `content` and `render` discovery slots do not replace
+the dedicated work, preparation, preview and operation versions.
+
+Request hashing follows the server's Snapshot canonical encoding, including
+quoted integer values, LF normalization, explicit control-byte escapes and
+ASCII object-key ordering. Field types are checked separately before writes;
+canonical equality between a number and its string representation does not
+authorize a different typed request. Media request hashing excludes `bytes`,
+while upload dispatch separately verifies canonical base64, length and SHA-256.
+
+Preparation may derive only the work schema and complete-content digest. The
+returned request must preserve the original frozen input, and its computed
+request hash must match. Its operation ID must retain both its type and value
+before canonical comparison. Every controlled write requires that original request
+and its expected hash; the client does not recalculate a changed request into a
+newly authorized intent. Responses and recovery reads remain bound to the original
+site, actor, post, operation and hash. An unverified write acknowledgement is an
+unknown outcome, never a rollback receipt or an automatic retry.
+
+This transport module does not switch the existing desktop host, migrate
+associations or journals, import notes, or grant preview/publication eligibility.
+Those workflows require their own explicit state transitions and acceptance.
