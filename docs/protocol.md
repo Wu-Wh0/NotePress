@@ -1553,8 +1553,33 @@ Lost positive or negative commit confirmation is resolved by the original lookup
 Missing results remain unknown. No automatic replacement request is permitted.
 
 Discovery advertises create_draft plus separately versioned draft_request and
-draft_operation_result. This backend slice provides no author creation UI,
-Markdown/body/media upload, import, publication shortcut or Obsidian integration.
+draft_operation_result. The NotePress admin writing submenu without a selected
+post presents a native-styled title and explicit draft creation action. An
+invalid supplied post parameter still refuses instead of opening a creation
+shortcut. Creation itself provides no Markdown/body/media upload, import,
+publication shortcut or Obsidian integration.
+
+The author client reuses its canonical/hash and nonce HTTP code. A post-zero
+branch runs before selected-article initialization; its eight-field
+`np-author-journal-v1` record has action create-draft, post zero, and the same
+origin/site/actor slot with suffix `:0`. One outstanding creation is retained per
+bound author/site/origin. The record contains no title, source or credentials.
+Web Locks serialize this slot; the exact metadata is persisted and read back
+before sending, with input/identity/storage rechecked after hashing. Unavailable
+browser facilities or corrupt/unwritable records stop creation.
+
+Every creation response is followed by original-result lookup. A timeout, error
+or absent result never authorizes another POST. Positive recovery reconstructs
+the original request/hash from the historical result and validates its complete
+initial native fingerprint and fixed draft policy. It opens the assigned
+positive ID in this site's writing page, retaining the creation record across
+navigation. Loading the new-draft page with a retained record only reads that
+original result and offers the verified article link. An explicit New another
+draft action may clear only the exact already-verified record under its lock,
+reset the form and wait for a separate fresh Create click. Exact terminal
+noncommit may clear its own record; unknown or mismatched results cannot.
+Cross-tab changes invalidate prior recovery. This workflow does not restore
+historical title/body or renew publication eligibility.
 
 ## Current permission authority for controlled writers
 
