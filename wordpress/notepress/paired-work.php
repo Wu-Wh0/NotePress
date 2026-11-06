@@ -421,6 +421,18 @@ function operation_result($entry, $site, $post_id, $operation_id, $request_hash)
         throw new Failure('pending', 503);
     }
     $result = json_decode($entry['result_json'], true, 32, JSON_THROW_ON_ERROR);
+    if (($result['schema'] ?? null) === 'np-operation-refusal-v1') {
+        if (!keys_equal($result, ['action', 'actor', 'operation_id', 'outcome', 'post', 'reason',
+                'request_hash', 'schema', 'site']) ||
+            $result['outcome'] !== 'not-committed' || $result['site'] !== $site ||
+            $result['actor'] !== get_current_user_id() || $result['post'] !== $post_id ||
+            $result['operation_id'] !== $operation_id || $result['request_hash'] !== $request_hash ||
+            !in_array($result['action'], ['adopt-work', 'save-work', 'reconcile-work', 'release-work', 'publish-work'], true) ||
+            !is_string($result['reason']) || !preg_match('/^[a-z][a-z0-9_]{0,95}$/D', $result['reason'])) {
+            throw new Failure('operation_result_unavailable', 409);
+        }
+        return $result;
+    }
     if (in_array($result['schema'] ?? null, ['np-publication-result-v1', 'np-qualified-publication-result-v1'], true)) {
         return \NotePress\Publication\validate_result($result, $site, $post_id, $operation_id, $request_hash);
     }
@@ -537,7 +549,7 @@ function lock_resources($post_id, $native, $content) {
     ));
 }
 
-function save_work($request) {
+function save_work($request, $settle_refusal = false) {
     global $wpdb;
     $original = $wpdb;
     $previous = $original->suppress_errors(true);
@@ -548,6 +560,8 @@ function save_work($request) {
     $core_attempted = false;
     $result = null;
     $qualification = null;
+    $can_refuse = false;
+    $refusal_committed = false;
     try {
         $request_hash = request_hash($request);
         if ($request['actor'] !== get_current_user_id()) {
@@ -570,14 +584,20 @@ function save_work($request) {
         $transaction = true;
         $operations = \NotePress\Storage\table();
         $tables = tables();
-        sql($wpdb->prepare(
-            "INSERT INTO $operations (actor_id,operation_id,site_binding,post_id,request_hash,state)
-            VALUES (%d,%s,%s,%d,%s,'pending') ON DUPLICATE KEY UPDATE actor_id=actor_id",
+        $inserted = sql($wpdb->prepare(
+            ($settle_refusal ? 'INSERT IGNORE' : 'INSERT') .
+            " INTO $operations (actor_id,operation_id,site_binding,post_id,request_hash,state)
+            VALUES (%d,%s,%s,%d,%s,'pending')" .
+            ($settle_refusal ? '' : ' ON DUPLICATE KEY UPDATE actor_id=actor_id'),
             $request['actor'], $request['operation_id'], $request['site'], $request['post'], $request_hash
-        ));
+        )) === 1;
         $entry = row($wpdb->prepare("SELECT * FROM $operations WHERE actor_id=%d AND operation_id=%s FOR UPDATE",
             $request['actor'], $request['operation_id']));
         \NotePress\Storage\require_operation_request($entry, $request_hash);
+        if ($settle_refusal && $inserted && $entry['state'] === 'pending') {
+            sql('SAVEPOINT notepress_original_operation');
+            $can_refuse = true;
+        }
         $post_id = $request['post'];
         $cache_ids[] = $post_id;
         $post = row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d FOR UPDATE", $post_id));
@@ -587,6 +607,9 @@ function save_work($request) {
             $result = operation_result($entry, $request['site'], $post_id, $request['operation_id'], $request_hash);
             sql('ROLLBACK');
             $transaction = false;
+            if ($result['schema'] === 'np-operation-refusal-v1') {
+                $result = error(new Failure($result['reason'], 409));
+            }
         } else {
             sql($wpdb->prepare("SELECT meta_id FROM {$wpdb->postmeta} WHERE post_id=%d ORDER BY meta_id FOR UPDATE", $post_id));
             $article = row($wpdb->prepare("SELECT * FROM {$tables['articles']} WHERE post_id=%d FOR UPDATE", $post_id));
@@ -770,6 +793,33 @@ function save_work($request) {
             }
         }
     } catch (\Throwable $failure) {
+        if ($transaction && $can_refuse && !$commit_attempted) {
+            try {
+                sql('ROLLBACK TO SAVEPOINT notepress_original_operation');
+                if (!\NotePress\Storage\clear_caches($cache_ids) ||
+                    ($core_attempted && !\NotePress\Publication\clear_cache())) {
+                    throw new Failure('cleanup_failed', 503);
+                }
+                $reason = $failure instanceof Failure ? $failure->getMessage() : 'request_refused';
+                if (!preg_match('/^[a-z][a-z0-9_]{0,95}$/D', $reason)) {
+                    $reason = 'request_refused';
+                }
+                $proof = ['schema' => 'np-operation-refusal-v1', 'outcome' => 'not-committed',
+                    'action' => $request['action'], 'site' => $request['site'], 'actor' => $request['actor'],
+                    'post' => $request['post'], 'operation_id' => $request['operation_id'],
+                    'request_hash' => $request_hash, 'reason' => $reason];
+                if (sql($wpdb->prepare(
+                    "UPDATE $operations SET state='complete',result_json=%s WHERE actor_id=%d AND operation_id=%s AND state='pending'",
+                    encode($proof), $request['actor'], $request['operation_id']
+                )) !== 1) {
+                    throw new Failure('operation_result_unavailable', 409);
+                }
+                $commit_attempted = true;
+                sql('COMMIT');
+                $transaction = false;
+                $refusal_committed = true;
+            } catch (\Throwable $settlement_failure) {}
+        }
         if ($transaction) {
             try {
                 if ($wpdb->query('ROLLBACK') === false) {
@@ -779,7 +829,7 @@ function save_work($request) {
                 $commit_attempted = true;
             }
         }
-        $result = $commit_attempted ? new \WP_Error('notepress_internal_pending',
+        $result = $commit_attempted && !$refusal_committed ? new \WP_Error('notepress_internal_pending',
             'Outcome requires the original operation lookup; do not create a replacement.',
             ['status' => 503, 'outcome' => 'unknown']) :
             ($failure instanceof ValidationFailure ? $failure->error : error($failure));
@@ -798,7 +848,7 @@ function save_work($request) {
         }
         $original->suppress_errors($previous);
         if (!$cleanup_ok) {
-            if (is_wp_error($result)) {
+            if (is_wp_error($result) && !$refusal_committed) {
                 $result->add_data(array_merge($result->get_error_data() ?: [], ['cleanup_failed' => true]));
             } else {
                 $result = new \WP_Error('notepress_internal_pending', 'Outcome requires operation lookup; cleanup failed.',

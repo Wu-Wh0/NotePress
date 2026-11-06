@@ -25,15 +25,27 @@ The internal qualified publisher now consumes preview ticket identity in the
 same transaction as the real same-post publication and exact result. Historical
 recovery remains available after receipt expiry or key rotation. The HTTP
 publisher accepts only the qualified request with its original receipt.
-A restricted read-only admin preview is provided.
+A selected-post author editor is provided under NotePress Writing in your own
+article's row action. It edits title, excerpt and Markdown while preserving the
+selected category/tag settings. An unmanaged article requires author-supplied
+Markdown and explicit adoption; native HTML is shown only as comparison text.
+Check Changes preserves typed input. Server differences need explicit confirmation;
+loading server work retains the replaced input in this page until it is closed.
 
-Select NotePress Preview from your own managed article's row action. Clicking
-Check and Preview reads that saved work version and issues a fresh preview;
-it never adopts, saves, uploads, consumes a ticket or publishes. Missing,
-diverged, expired or unverifiable work clears the preview and requires checking
-again. The sandboxed document disables links and scripts, uses no extra assets
-and initially loads only its verified image URLs. CSP is not a guarantee about
-every redirected image path. This page is not a Markdown editor or publishing UI.
+Save Work does not change the public article. Check and Preview requires the
+saved input, and Publish explicitly updates the same article using that displayed
+preview's receipt. Input changes and expiry invalidate the old preview. The
+sandboxed document disables links and scripts, uses no extra assets and initially
+loads only verified image URLs. CSP does not guarantee every redirected image path.
+
+The editor requires browser Web Locks and secure-context cryptography for writes.
+It keeps a bounded metadata-only operation journal for this origin/site/actor/post;
+no Markdown, nonce, credential or preview receipt is stored there. An unresolved
+result blocks replacement writes and is checked by its original operation/hash.
+Exact retry is explicit and available only while the original request remains in
+this page's memory. Closing the page loses unsaved input and that in-memory request.
+Missing results remain unresolved; a historical success does not prove the
+currently displayed input or current public state was published.
 
 == Authentication ==
 Uses WordPress core cookie sessions with REST nonces, or core application passwords
@@ -100,15 +112,19 @@ Current source qualification requires fresh native and active owner/epoch
 agreement. Only the verified core in-memory object cache and transactional core
 tables (including options) are eligible. Core SQL failure closes the dedicated
 connection; arbitrary hook external effects are not transactionally reversible.
-The HTTP publisher delegates the qualified transaction; an author editing and
-publishing UI has not been implemented.
+The HTTP publisher delegates the qualified transaction. The selected-post
+author editing candidate uses the native Writing page and qualified preview.
+An admitted rolled-back HTTP request may retain an exact terminal noncommit
+result; only that bound result can clear its original browser journal.
+HTTP errors or missing results alone remain unresolved.
 An explicit internal reconciliation action can accept a freshly observed native
 base and selected complete work as a new revision after divergence. It preserves
 old versions and public source and does not alter the public article. Ordinary
 save/publish still refuses the old base; no automatic rebase or HTML conversion
 occurs. Historical reconciliation results are separately versioned and do not
 prove current alignment. HTTP reconciliation requires an explicit bound action;
-an author difference-confirmation UI remains to be implemented.
+the author candidate requires confirmation of the exact compared server state
+and typed input.
 Referenced category/tag edit_term/delete_term capabilities are guarded, including
 category ancestors. Standard term-list bulk delete checks the entire selection
 before deleting; assignment and unrelated resource edits remain native.
