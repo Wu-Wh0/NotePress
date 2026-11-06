@@ -1229,3 +1229,53 @@ separate implementation/acceptance gates. External writes remain closed until
 the accepted controlled-write and reconciliation requirements are implemented
 and verified. Do not make this investigation's stronger exclusion guarantee a
 product prerequisite or fill its gaps with a generic lock framework.
+
+## Internal bound preview qualification
+
+The internal `Preview\issue` and `Preview\verify` services use
+`np-preview-request-v1`: exact `schema`, `site`, `actor`, `post`,
+`writer_epoch`, `revision`, `work_operation`, `base` (`np-native-state-v1`),
+and complete `content_digest` (`np-content-v2`). The caller explicitly selects
+an accepted active work version. Current object and publication permissions,
+authority/version, native alignment, freshly prepared full content, terms and
+referenced media must still agree across observations. Preview never saves,
+adopts, reconciles, uploads, publishes or creates operation records.
+
+`np-preview-v1` returns filtered HTML, native MathML/formula records, display
+configuration, claims and a receipt. Claims (`np-preview-claims-v1`) bind the
+request, random `ticket_id`, `key_id`, exact HTML/formula/configuration SHA256
+hashes, rendering/configuration versions, planned
+`/notepress/v1/posts/{id}/publish` route and integer issue/expiry times.
+The lifetime is exactly 300 seconds; future-issued and expired receipts refuse.
+The token is `np-preview-v1.<unpadded-base64url-JSON>.<lowercase-HMAC-SHA256>`,
+bounded to 8192 bytes, with strict fields, typed values, encoding roundtrip and
+constant-time MAC comparison. JSON uses the existing JSON encoder, preserving
+integer claims; it does not use Snapshot's string-normalizing canonical digest
+encoding. Verification repeats fresh permission/content/state/configuration
+checks and does not renew a stale receipt. Success remains `write_authorized=false`.
+
+Display configuration `np-preview-display-v1` denies scripts, frames, connections
+and navigation, including ordinary links retained in the HTML; no extra assets
+are required. Images are limited to the exact verified source URLs in the
+accepted content manifest. This explicitly permits those image requests.
+The receipt binds this configuration but does not prove a viewer enforced it
+or that the author saw the pixels. Actual restricted-viewer and author
+interaction acceptance remain required.
+
+A dedicated nonautoload `notepress_preview_signing` option stores a private
+`np-preview-key-v1` record with a random key ID and 32-byte secret. Activation
+creates the first key or rotates an existing valid one; an internal
+administrator-only rotation can revoke existing receipts. Raw database reads,
+strict unique record validation, conditional rotation and pre/post key equality
+avoid stale cached keys or silently winning competing rotations. Signing and
+verification never recreate a missing/corrupt key. Secret values are absent
+from responses and sanitized errors. Activation hooks may be skipped while
+inactive, so rotation never substitutes for fresh state checking.
+
+This slice has no preview HTTP route, receipt consumption table or external
+write capability. A valid receipt alone is not publication intent, a single-use
+guarantee or CAS. The next publication gate must recheck under the controlled
+writer transaction and atomically consume the ticket identity bound to the
+original publication operation/request. Accurate completed-operation recovery
+must survive later receipt expiry or key rotation. Existing internal publication
+tests are not a qualified external publication entry point.

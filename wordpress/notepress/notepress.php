@@ -20,6 +20,7 @@ require_once __DIR__ . '/render.php';
 require_once __DIR__ . '/content.php';
 require_once __DIR__ . '/paired-work.php';
 require_once __DIR__ . '/publication.php';
+require_once __DIR__ . '/preview.php';
 Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {
@@ -28,6 +29,10 @@ register_activation_hook(__FILE__, static function () {
         wp_die(esc_html($result->get_error_message()));
     }
     $result = PairedWork\install_schema();
+    if (is_wp_error($result)) {
+        wp_die(esc_html($result->get_error_message()));
+    }
+    $result = Preview\install_key();
     if (is_wp_error($result)) {
         wp_die(esc_html($result->get_error_message()));
     }
@@ -92,7 +97,8 @@ function capabilities() {
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
             'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1',
             'publication_operation_result' => 'np-publication-result-v1',
-            'reconciliation_operation_result' => 'np-reconciliation-result-v1'],
+            'reconciliation_operation_result' => 'np-reconciliation-result-v1',
+            'preview_qualification' => 'np-preview-v1'],
         'internal_renderer' => Render\availability(),
     ];
 }

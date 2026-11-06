@@ -14,7 +14,14 @@ Older and newer environments have not been verified.
 Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload Plugin.
 Activate NotePress. Activation creates empty internal InnoDB operation and paired-work tables;
 no existing article is adopted or changed.
+Activation also initializes or rotates a private nonautoload preview signing key.
 Use only a separate test site until the paired product is accepted.
+
+Internal preview qualifications bind filtered HTML, formulas, verified image URLs,
+the selected accepted work version and current native state to a short-lived
+receipt. This is not an external preview/publish entry point or a consumed
+publication authorization; restricted viewer and transactional consumption
+acceptance remain.
 
 == Authentication ==
 Uses WordPress core cookie sessions with REST nonces, or core application passwords

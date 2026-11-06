@@ -26,6 +26,7 @@ for (const [entry, source] of Object.entries({
   'notepress/content.php': 'wordpress/notepress/content.php',
   'notepress/paired-work.php': 'wordpress/notepress/paired-work.php',
   'notepress/publication.php': 'wordpress/notepress/publication.php',
+  'notepress/preview.php': 'wordpress/notepress/preview.php',
   'notepress/readme.txt': 'wordpress/notepress/readme.txt',
   'notepress/LICENSE': 'LICENSE',
   'notepress/THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES.md',

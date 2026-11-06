@@ -50,6 +50,11 @@ if (($argv[1] ?? '') === 'worker') {
     exit;
 }
 
+if (($argv[1] ?? '') === 'preview-key-cas') {
+    require __DIR__ . '/preview.php';
+    exit;
+}
+
 global $wpdb, $wp_version;
 $run = 'np-paired-' . bin2hex(random_bytes(5));
 $actors = [];
@@ -149,6 +154,10 @@ if (in_array($argv[1] ?? '', ['media-guards', 'media-reentry'], true)) {
 }
 if (($argv[1] ?? '') === 'reconciliation') {
     require __DIR__ . '/reconciliation.php';
+    exit;
+}
+if (($argv[1] ?? '') === 'preview') {
+    require __DIR__ . '/preview.php';
     exit;
 }
 if (($argv[1] ?? '') === 'owner-epoch') {
