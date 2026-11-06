@@ -31,8 +31,8 @@ It provides no external render/write route, preview eligibility or publication.
 GET capabilities, paginated metadata, single-post reading, exact complete-work
 operation recovery and a selected-post change check are provided.
 Operation recovery requires the original request hash and current object
-permissions, and returns only a validated historical np-work-result-v1 or
-np-owner-result-v1. Missing
+permissions, and returns only a validated historical np-work-result-v1,
+np-owner-result-v1 or np-publication-result-v1. Missing
 or refused results do not prove rollback or safe retry. Old text-only operation
 schemas are not exposed. Recovery never saves, replays or renews a write intent.
 The change check compares an optional complete
@@ -64,6 +64,14 @@ The internal paired service can release ownership while retaining complete
 work/history and a durable epoch tombstone; explicit re-adoption advances the
 epoch and validates newly confirmed content. Ordinary plugin enable/disable
 never requires a per-post release.
+Its internal same-ID publication executor uses core wp_update_post, an exact
+one-use native allowance, immutable before/after versions and a protected pointer
+to the completed publication. Saved work alone is not a public source.
+Current source qualification requires fresh native and active owner/epoch
+agreement. Only the verified core in-memory object cache and transactional core
+tables (including options) are eligible. Core SQL failure closes the dedicated
+connection; arbitrary hook external effects are not transactionally reversible.
+There is no external publish route, trusted preview or author publishing UI yet.
 Referenced category/tag edit_term/delete_term capabilities are guarded, including
 category ancestors. Standard term-list bulk delete checks the entire selection
 before deleting; assignment and unrelated resource edits remain native.

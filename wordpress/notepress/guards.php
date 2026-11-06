@@ -206,7 +206,10 @@ function reject_rest_update($prepared, $request) {
 
 function reject_post_update($empty, $postarr) {
     $post_id = (int) ($postarr['ID'] ?? 0);
-    return $post_id > 0 && protected_post($post_id) ? true : $empty;
+    if ($post_id > 0 && protected_post($post_id)) {
+        return \NotePress\Publication\consume_native_update($postarr) ? $empty : true;
+    }
+    return $empty;
 }
 
 function reject_lifecycle($check, $post) {
@@ -232,6 +235,7 @@ function protected_key($key) {
         "SELECT CASE CONVERT(%s USING $charset) COLLATE $collation
             WHEN '_notepress_owner' THEN 'owner'
             WHEN '_notepress_public_source' THEN 'source'
+            WHEN '_notepress_published_operation' THEN 'source'
             WHEN '_thumbnail_id' THEN 'featured'
             ELSE 'unprotected' END", $key
     ));

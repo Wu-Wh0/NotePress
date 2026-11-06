@@ -190,7 +190,8 @@ inputs. In particular, the current collector still refuses
 
 The following representation is a writer prerequisite. The internal native-state
 observation below implements only its read-only native component; paired
-persistence and source qualification are not implemented:
+persistence and source qualification are described by the internal services below.
+External reconciliation and writer routes remain unavailable:
 
 | Object | Required meaning |
 | --- | --- |
@@ -233,8 +234,9 @@ legacy rows and their request/result bytes; unsupported or incomplete history
 requires explicit alignment, not relabeling, default empty fields or automatic
 backfill. First alignment may establish an explicitly confirmed private work
 base, but cannot manufacture a publication event or current public source.
-No new publication, association persistence, migration, source reader or
-discovery version is implemented by this correspondence contract.
+This correspondence contract does not itself implement migration or external
+source/writer routes. The internal same-post publication implementation below
+establishes its own operation-backed association.
 
 When the recorded public state no longer matches the current accepted snapshot,
 preserve the source and work as historical material, but do not label them the
@@ -304,7 +306,8 @@ preview qualification or publication.
 ## Exact complete-work operation recovery
 
 `GET /notepress/v1/posts/{id}/operations/{operation_id}?request_hash={hash}`
-returns the exact stored `np-work-result-v1` or `np-owner-result-v1`, after the internal PairedWork
+returns the exact stored `np-work-result-v1`, `np-owner-result-v1` or
+`np-publication-result-v1`, after the internal PairedWork
 reader validates its original request hash, site/actor/post/operation binding,
 complete result schema and immutable version. It does not return the content
 manifest, source, preview receipt or current work state. Discovery advertises
@@ -489,7 +492,8 @@ The `np-work-request-v1` object has exactly `schema`, `action`, `site`, `actor`,
 `post`, `operation_id`, `expected_epoch`, `expected_revision`,
 `expected_content_digest`, `base` and `content`.
 `base` uses `np-native-state-v1`; `content` has the complete preparation input
-`markdown/title/excerpt/terms`, except that `release-work` requires `content=null`.
+`markdown/title/excerpt/terms`, except that `release-work` and `publish-work`
+require `content=null`.
 Integers are PHP integers in this internal call.
 `expected_content_digest` pins the previously prepared `np-content-v2` manifest,
 including work-only media/term state, and must match the fresh locked preparation
@@ -544,7 +548,8 @@ Its original completed-operation replay remains available before that refusal.
 returns historical complete work and `baseline-required`, `matches` or `changed`,
 with explicit `authority.state`, `authority.writer_epoch` and retained revision.
 Released work is retained history, not an active write qualification.
-The reader always has `public_source=null` and `write_authorized=false`. Divergence
+The reader has `public_source=null` unless the internal publication proof below
+is available, and always has `write_authorized=false`. Divergence
 does not update a base or erase history; a new ordinary save cannot silently
 rebase that work. Missing/inconsistent owner, version or index data refuses.
 This per-article completeness record does not authorize a global negative
@@ -555,6 +560,69 @@ operation lookup; it is never reported as rollback or a reason to create a
 replacement. Runtime validation must distinguish this internal persistence
 slice from publication/source association, media mutation guards, external
 HTTP/HTTPS writers, preview, enable/disable and paired UI acceptance.
+
+### Internal same-post publication and source
+
+`save_work` accepts `np-work-request-v1` with `action=publish-work` and
+`content=null`. It requires active ownership, the exact current work revision,
+epoch and complete-content digest, an unchanged accepted native base and current
+publish permissions. It re-prepares that work, checks the same manifest and
+resources after locks, and calls actual core `wp_update_post` for the same ID.
+It does not accept replacement Markdown or implicitly rebase a divergent work.
+There is no external publication route, preview credential or author UI yet.
+
+The native article preflight consumes a one-use, exact actor/object/payload
+allowance and preserves another filter's veto. The allowance is gone before
+later core hooks; nested updates cannot reuse it. Accepted title, HTML, excerpt,
+status and categories/tags are read back exactly. Core default categories,
+future-status conversion, substantive filtering or resource drift cannot become
+silent success. An empty category selection that core would replace must be
+explicitly resolved in a new work version.
+
+Publication requires the core in-memory `WP_Object_Cache`, no external object
+cache, active cache invalidation/term counting, and InnoDB for the participating
+core/operation/version tables including options. Core SQL errors latch failure
+and close the dedicated non-reconnecting connection, even if a hook catches the
+error; later SQL cannot commit provenance. Failure to confirm rollback retains
+the original unknown-operation outcome. The request's core memory cache is
+cleared after a core attempt, including rolled-back revisions/terms/options.
+This is not rollback or exactly-once for arbitrary hook external effects.
+
+Within the same transaction, publication retains the input version and creates
+a new immutable complete work version with the same content, the native state
+actually saved and revision+1. It updates current work and the public/work
+reference union, records the exact complete publication result and replaces
+only the current `_notepress_published_operation` control pointer. This reserved
+meta key is blocked through ordinary metadata paths, including unmanaged posts.
+The pointer contains exactly `schema=np-public-source-v1`, integer `actor` and
+`operation_id`. It is excluded from native-state digests, preventing a
+self-referential base. Legacy `_notepress_public_source` remains unsupported;
+the existing basic Snapshot source fields and `np-public-v1` meaning are not
+extended or relabeled.
+
+`np-publication-result-v1` has exactly `schema`, `action=publish-work`, `site`,
+`actor`, `post`, `operation_id`, `request_hash`, `writer_epoch`, `revision`,
+`base`, `content_digest`, `input_operation`, `input_base`, `render_version`,
+`status=publish` and `link`. `base` is the committed version's new native-state
+fingerprint; `input_base` and `input_operation` identify the retained input.
+Validation links the original complete operation and both immutable versions,
+checks content/render/native/site/article/actor/epoch/revision identity and
+reconstructs the original request digest. A pointer to a work-save result or
+an arbitrary valid-looking hash cannot establish publication provenance.
+Exact historical recovery does not require old media to remain currently usable.
+Discovery adds `versions.publication_operation_result=np-publication-result-v1`;
+all external writer/source/preview capabilities remain false.
+
+Internal `read_work.public_source`, when present, has `schema=np-public-source-v1`,
+the exact `operation`, its immutable `version` and boolean `current`. It qualifies
+as current only after fresh native/resource agreement and active owner/epoch
+agreement. Later private saves do not move the public pointer. Release, a new
+epoch or native drift preserves the source as history without renewing its
+qualification. Post-commit readback observes current source again; a known
+committed publication whose state has already diverged returns
+`notepress_publication_current_changed` with `outcome=committed` and the original
+operation, rather than reporting current publication success or replaying it.
+Lost confirmation instead remains unknown and uses the original operation lookup.
 
 ### Supported native attachment preflight
 

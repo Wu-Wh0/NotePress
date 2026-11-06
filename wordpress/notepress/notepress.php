@@ -19,6 +19,7 @@ require_once __DIR__ . '/guards.php';
 require_once __DIR__ . '/render.php';
 require_once __DIR__ . '/content.php';
 require_once __DIR__ . '/paired-work.php';
+require_once __DIR__ . '/publication.php';
 Guards\register_hooks();
 add_action('init', __NAMESPACE__ . '\\Storage\\register_type');
 register_activation_hook(__FILE__, static function () {
@@ -89,7 +90,8 @@ function capabilities() {
         ],
         'versions' => ['fingerprint' => null, 'content' => null, 'render' => null,
             'change_check' => 'np-change-check-v1', 'change_check_fingerprint' => 'np-public-v1',
-            'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1'],
+            'operation_result' => 'np-work-result-v1', 'owner_operation_result' => 'np-owner-result-v1',
+            'publication_operation_result' => 'np-publication-result-v1'],
         'internal_renderer' => Render\availability(),
     ];
 }
