@@ -26,3 +26,16 @@ test('diagnostics resolve stable issue and result codes without exposing codes o
   assert.match(resultMessage('zh-CN', { status: 'blocked', reason: 'journal-unavailable' }), /记录|保存/);
   assert.doesNotMatch(resultMessage('en', { status: 'blocked', reason: 'unknown-internal-code' }), /unknown-internal-code/);
 });
+
+test('paired recovery messages distinguish retained confirmation from empty unresolved and closed writing without tuple details', () => {
+  for (const locale of ['zh-CN', 'en']) {
+    const confirmed = translate(locale, 'paired.confirmed');
+    const empty = translate(locale, 'paired.empty');
+    const unresolved = translate(locale, 'paired.unresolved');
+    assert.notEqual(confirmed, empty);
+    assert.notEqual(confirmed, unresolved);
+    assert.match(confirmed, locale === 'en' ? /retained.*Alignment/ : /保留.*对齐/);
+    assert.match(translate(locale, 'paired.writeClosed'), locale === 'en' ? /Writing is not available/ : /写入尚未开放/);
+    assert.doesNotMatch([confirmed, empty, unresolved].join(' '), /operation_id|request_hash|np-work-result|generation/u);
+  }
+});

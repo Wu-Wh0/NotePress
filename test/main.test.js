@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { createPairedJournal } = require('../src/paired-journal');
 
 class FakeElement {
   constructor(tag = 'div', options = {}) {
@@ -53,6 +54,7 @@ class FakePlugin {
   async loadData() { return { siteUrl: 'https://blog.example', username: 'writer', secretRef: 'saved-ref', password: 'DO_NOT_KEEP' }; }
   async saveData(value) { this.savedData = value; }
   registerEvent(event) { this.registeredEvents.push(event); }
+  register(callback) { (this.cleanups ||= []).push(callback); }
   registerView(type, factory) { this.viewType = type; this.viewFactory = factory; }
   addRibbonIcon(icon, label, callback) { this.ribbon = { icon, label, callback }; return new FakeElement('button', { attr: { 'aria-label': label, title: label } }); }
   addCommand(command) { this.commands ||= []; this.commands.push(command); if (!this.command) this.command = command; }
@@ -200,6 +202,231 @@ function makeMigrationFixture(t) {
   };
 }
 
+function attachMainWindow(app) {
+  const listeners = {};
+  const locks = {
+    async request(name, options, callback) {
+      assert.equal(this, locks);
+      return callback({ name });
+    },
+  };
+  const owner = { closed: false, navigator: { locks }, location: { href: 'app://obsidian.md/index.html' },
+    addEventListener(name, callback) { listeners[name] = callback; },
+    removeEventListener(name) { delete listeners[name]; } };
+  owner.window = owner;
+  owner.document = { defaultView: owner };
+  app.workspace.containerEl = { ownerDocument: owner.document };
+  return { owner, listeners };
+}
+
+test('native paired command button and connection share the runtime without an active Markdown note or automatic requests', async context => {
+  const paths = makeMigrationFixture(context);
+  const Main = loadMainWithSyntheticModules();
+  const { app } = makeApp(paths.vaultPath);
+  const { owner } = attachMainWindow(app);
+  app.workspace.getActiveFile = () => null;
+  app.workspace.getActiveViewOfType = () => null;
+  const calls = [];
+  let journal;
+  const site = 'np-home-sha256:' + 'a'.repeat(64);
+  const intent = { action: 'save-work', post: 41, operation_id: 'SIMULATED-original',
+    request_hash: 'b'.repeat(64), note_id: 'c'.repeat(64), local_representation_hash: 'd'.repeat(64) };
+  const plugin = new Main(app, { id: 'notepress' }, {
+    createClient: () => ({
+      async probe() { calls.push('probe'); return { site: { id: site }, ownerID: 7 }; },
+      async getOperation(...args) {
+        calls.push(args);
+        return { schema: 'np-work-result-v1', action: intent.action, site, actor: 7, post: intent.post,
+          operation_id: intent.operation_id, request_hash: intent.request_hash, content: 'DO-NOT-DISPLAY-CONTENT' };
+      },
+    }),
+    createJournal: options => { journal = createPairedJournal(options); return journal; },
+  });
+  await plugin.onload();
+  assert.deepEqual(calls, []);
+  assert.equal(plugin.pairedRuntime, undefined);
+  assert.equal(plugin.client, undefined);
+  assert.equal(fs.existsSync(path.join(paths.currentJournal, 'paired')), false);
+  const command = plugin.commands.find(item => item.id === 'recover-paired-operation');
+  assert.deepEqual(await command.callback(), { status: 'empty' });
+  assert.equal(notices.at(-1), plugin.text('paired.empty'));
+  await journal.withLock(lease => lease.reserve(intent));
+  const view = plugin.viewFactory({});
+  await view.onOpen();
+  assert.equal(view.recoveryButton.disabled, false);
+  const oldAction = plugin.runPairedAction.bind(plugin);
+  let buttonAction;
+  plugin.runPairedAction = action => { buttonAction = oldAction(action); return buttonAction; };
+  view.recoveryButton.click();
+  assert.deepEqual(await buttonAction, { status: 'confirmed' });
+  assert.deepEqual(calls.filter(Array.isArray), [[intent.post, intent.operation_id, intent.request_hash]]);
+  assert.equal((await journal.load()).slot.state, 'confirmed');
+  assert.equal((await journal.load()).generation, 2);
+  assert.equal(plugin.lastPreview === null || !JSON.stringify(plugin.lastPreview).includes('DO-NOT-DISPLAY-CONTENT'), true);
+  assert.doesNotMatch(notices.join('\n'), /DO-NOT-DISPLAY-CONTENT|SIMULATED-original|[b-d]{64}/u);
+  plugin.settingsTab.display();
+  await settingComponents.filter(item => item.name === '连接测试').at(-1).buttonComponent.click();
+  assert.equal(notices.at(-1), plugin.text('paired.connected'));
+  assert.equal((await journal.load()).generation, 2);
+  owner.closed = true;
+  const before = calls.length;
+  assert.deepEqual(await command.callback(), { status: 'unavailable' });
+  assert.equal(calls.length, before);
+  await plugin.onunload();
+  notices.length = 0;
+});
+
+test('native recovery suppresses late UI results and further dispatch after settings selection owner and unload changes', async context => {
+  for (const change of ['settings', 'secretRef', 'selection', 'owner', 'unload']) {
+    const paths = makeMigrationFixture(context);
+    const Main = loadMainWithSyntheticModules();
+    const { app, listeners } = makeApp(paths.vaultPath);
+    const windowState = attachMainWindow(app);
+    let release;
+    let entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    let options;
+    let queries = 0;
+    const plugin = new Main(app, { id: 'notepress' }, {
+      createClient: value => {
+        options = value;
+        return { async probe() { entered(); await gate; return { site: { id: 'np-home-sha256:' + 'a'.repeat(64) }, ownerID: 7 }; } };
+      },
+      createJournal: () => { queries++; throw new Error('late journal creation'); },
+    });
+    await plugin.onload();
+    const before = notices.length;
+    const running = plugin.runPairedAction('recover');
+    await started;
+    assert.deepEqual(await plugin.runPairedAction('recover'), { status: 'busy' });
+    if (change === 'settings') await plugin.updateSetting('siteUrl', 'https://other.invalid');
+    if (change === 'secretRef') await plugin.updateSetting('secretRef', 'next-ref');
+    if (change === 'selection') listeners.workspace['active-leaf-change']();
+    if (change === 'owner') windowState.listeners.pagehide();
+    if (change === 'unload') await plugin.onunload();
+    release();
+    assert.deepEqual(await running, { status: 'stale' }, change);
+    assert.equal(options.signal.aborted, true, change);
+    assert.equal(queries, 0, change);
+    assert.equal(notices.length, before, change);
+    assert.equal(fs.existsSync(path.join(paths.currentJournal, 'paired')), false);
+    if (change !== 'unload') await plugin.onunload();
+  }
+});
+
+for (const lifecycle of ['invalidated', 'reattached', 'unloaded']) {
+  test(`stale recovery releases its busy state after preview refresh with the view ${lifecycle}`, async context => {
+    const paths = makeMigrationFixture(context);
+    const Main = loadMainWithSyntheticModules();
+    const { app, listeners } = makeApp(paths.vaultPath);
+    attachMainWindow(app);
+    let release;
+    let entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    let probes = 0;
+    let journals = 0;
+    const plugin = new Main(app, { id: 'notepress' }, {
+      createClient: () => ({
+        async probe() {
+          probes++;
+          entered();
+          await gate;
+          return { site: { id: 'np-home-sha256:' + 'a'.repeat(64) }, ownerID: 7 };
+        },
+      }),
+      createJournal: () => { journals++; throw new Error('stale recovery reached the journal'); },
+    });
+    let running;
+    context.after(async () => {
+      release();
+      await running;
+      if (!plugin.unloaded) await plugin.onunload();
+      notices.length = 0;
+    });
+    await plugin.onload();
+    const originalView = plugin.viewFactory({});
+    await originalView.onOpen();
+    running = plugin.runPairedAction('recover');
+    await started;
+    assert.equal(originalView.recoveryButton.disabled, true);
+    listeners.workspace['active-leaf-change']();
+    clearTimeout(plugin.refreshTimer);
+    plugin.refreshTimer = null;
+    await plugin.controller.refresh();
+    assert.equal(originalView.busy, false);
+    assert.equal(originalView.recoveryButton.disabled, true);
+    let destroyedTouches = 0;
+    if (lifecycle === 'reattached') {
+      await originalView.onClose();
+      originalView.setBusy = () => { destroyedTouches++; };
+      const replacement = plugin.viewFactory({});
+      await replacement.onOpen();
+      clearTimeout(plugin.refreshTimer);
+      plugin.refreshTimer = null;
+      await plugin.controller.refresh();
+      assert.equal(replacement.recoveryButton.disabled, true);
+    }
+    assert.equal(plugin.recoveryBusy, true);
+    assert.deepEqual(await plugin.runPairedAction('recover'), { status: 'busy' });
+    const liveView = plugin.currentView;
+    const preview = plugin.lastPreview;
+    const beforeNotices = notices.length;
+    let finishUpdates = 0;
+    const setBusy = liveView.setBusy.bind(liveView);
+    liveView.setBusy = busy => { finishUpdates++; setBusy(busy); };
+    if (lifecycle === 'unloaded') {
+      await plugin.onunload();
+      await originalView.onClose();
+      originalView.setBusy = () => { destroyedTouches++; };
+      finishUpdates = 0;
+    }
+    release();
+    assert.deepEqual(await running, { status: 'stale' });
+    assert.equal(plugin.recoveryBusy, false);
+    assert.equal(probes, 1);
+    assert.equal(journals, 0);
+    assert.equal(notices.length, beforeNotices);
+    assert.equal(plugin.lastPreview, preview);
+    assert.equal(destroyedTouches, 0);
+    assert.equal(finishUpdates, lifecycle === 'unloaded' ? 0 : 1);
+    if (lifecycle === 'unloaded') {
+      assert.equal(plugin.currentView, null);
+    } else {
+      assert.equal(plugin.currentView, liveView);
+      assert.equal(liveView.busy, false);
+      assert.equal(liveView.recoveryButton.disabled, false);
+    }
+  });
+}
+
+test('paired journal directory stays inside a validated native plugin path and rejects traversal and regular-file targets', async context => {
+  const paths = makeMigrationFixture(context);
+  const Main = loadMainWithSyntheticModules();
+  const { app } = makeApp(paths.vaultPath);
+  const plugin = new Main(app, { id: 'notepress' });
+  await plugin.onload();
+  const expected = path.join(paths.currentJournal, 'paired');
+  assert.equal(await plugin.getPairedJournalDirectory(), expected);
+  assert.equal(fs.existsSync(expected), false);
+  app.vault.configDir = '../outside';
+  assert.equal(await plugin.getPairedJournalDirectory(), null);
+  app.vault.configDir = '.obsidian';
+  plugin.manifest.id = '../other-plugin';
+  assert.equal(await plugin.getPairedJournalDirectory(), null);
+  plugin.manifest.id = 'notepress';
+  fs.mkdirSync(path.dirname(expected), { recursive: true });
+  fs.writeFileSync(expected, 'protected non-directory');
+  assert.equal(await plugin.getPairedJournalDirectory(), null);
+  assert.equal(fs.readFileSync(expected, 'utf8'), 'protected non-directory');
+  const adapter = app.vault.adapter;
+  app.vault.adapter = { getBasePath: () => paths.vaultPath };
+  assert.equal(await plugin.getPairedJournalDirectory(), null);
+  app.vault.adapter = adapter;
+  await plugin.onunload();
+});
+
 test('NotePress blocks legacy journal state without reading it or creating a new journal', async (t) => {
   const paths = makeMigrationFixture(t);
   fs.mkdirSync(paths.legacyJournal, { recursive: true });
@@ -235,7 +462,7 @@ test('NotePress blocks legacy journal state without reading it or creating a new
     assert.equal(plugin.getJournalStore(plugin.settings), null);
     const result = await plugin.controller.publish();
     assert.equal(result.status, 'blocked');
-    assert.equal(result.reason, 'store_unavailable');
+    assert.equal(result.reason, 'paired-write-closed');
     await plugin.runAction('publish');
     assert.match(notices.at(-1), /wordpress-publisher|迁移|migration/i);
   } finally {
@@ -305,7 +532,7 @@ test('NotePress preserves settings and migration files when settings change duri
   notices.length = 0;
 });
 
-test('NotePress without legacy state opens its current journal store normally', async (t) => {
+test('NotePress without legacy state keeps old journal access closed', async (t) => {
   const paths = makeMigrationFixture(t);
   const main = loadMainWithSyntheticModules();
   const { app } = makeApp(paths.vaultPath);
@@ -336,7 +563,7 @@ test('NotePress without legacy state opens its current journal store normally', 
   assert.equal(plugin.legacyInstallState?.blocked, false,
     plugin.legacyInstallState?.blocked === false ? undefined : diagnostic());
   const store = plugin.getJournalStore(plugin.settings);
-  assert.ok(store, store ? undefined : diagnostic());
+  assert.equal(store, null, diagnostic());
   await plugin.onunload();
 });
 
@@ -363,7 +590,7 @@ test('openPreview coalesces concurrent opens and reveals the existing preview le
   await plugin.onunload();
 });
 
-test('native rename forwards the file and old path; preview and command open one local confirmation modal', async () => {
+test('native rename preserves local preview but old restore UI and direct calls cannot bind', async () => {
   const main = loadMainWithSyntheticModules();
   const { app, note, listeners } = makeApp();
   const plugin = new main(app, { id: 'synthetic-wordpress' });
@@ -371,7 +598,7 @@ test('native rename forwards the file and old path; preview and command open one
   const calls = [];
   plugin.controller.noteRenamed = async (file, oldPath) => { calls.push([file, oldPath]); return true; };
   plugin.controller.proposedOldPath = () => 'Drafts/post.md';
-  plugin.controller.restoreAssociation = async oldPath => { calls.push(['restore', oldPath]); return { status: 'restored', message: '关联已恢复，请核对后更新' }; };
+  plugin.controller.restoreAssociation = async oldPath => { calls.push(['restore', oldPath]); throw new Error('must not bind'); };
   note.path = 'Drafts/moved.md';
   listeners.vault.rename(note, 'Drafts/post.md');
   await Promise.resolve();
@@ -379,36 +606,35 @@ test('native rename forwards the file and old path; preview and command open one
   const view = plugin.viewFactory({});
   await view.onOpen();
   view.update({ html: '<p>test</p>', canRestore: true, canPublish: false });
-  assert.equal(view.restoreButton.hidden, false);
+  assert.equal(view.restoreButton.hidden, true);
+  assert.equal(view.restoreButton.disabled, true);
   view.restoreButton.click();
-  assert.equal(FakeModal.last.oldPath, 'Drafts/post.md');
-  const confirm = settingComponents.at(-1).buttonComponent;
-  await confirm.click();
-  assert.deepEqual(calls.at(-1), ['restore', 'Drafts/post.md']);
-  assert.equal(FakeModal.last.closed, true);
-  plugin.commands.find(command => command.id === 'restore-published-association').callback();
-  assert.equal(FakeModal.last.oldPath, 'Drafts/post.md');
+  assert.deepEqual(await plugin.openRestoreModal(), { status: 'blocked', reason: 'paired-write-closed' });
+  assert.equal(plugin.commands.some(command => command.id === 'restore-published-association'), false);
+  assert.equal(calls.filter(call => call[0] === 'restore').length, 0);
   await plugin.onunload();
   notices.length = 0;
 });
 
-test('native modal freezes opened note intent and blocks confirmation after selecting another note', async () => {
+test('direct legacy action dispatch remains blocked after selection changes and forged ready previews', async () => {
   const main = loadMainWithSyntheticModules();
   const { app, note, listeners } = makeApp();
   const plugin = new main(app, { id: 'synthetic-wordpress' });
   await plugin.onload();
   let bindings = 0;
   plugin.getJournalStore = () => { bindings += 1; throw new Error('should not bind'); };
-  plugin.openRestoreModal();
-  const modal = FakeModal.last;
-  assert.equal(modal.target.file, note);
-  assert.equal(modal.target.path, note.path);
-  modal.oldPath = 'Drafts/former.md';
+  let writes = 0;
+  plugin.controller.publish = async () => { writes++; };
+  plugin.controller.checkStatus = async () => { writes++; };
+  plugin.controller.restoreAssociation = async () => { writes++; };
+  plugin.lastPreview = { canPublish: true, needsCheck: false, canRestore: true };
   app.workspace.getActiveFile = () => new FakeTFile('Drafts/other.md');
   listeners.workspace['active-leaf-change']();
-  const confirm = settingComponents.at(-1).buttonComponent;
-  await confirm.click();
-  assert.equal(modal.closed, undefined);
+  for (const action of ['publish', 'checkStatus', 'restoreAssociation', 'unknown']) {
+    assert.deepEqual(await plugin.runAction(action), { status: 'blocked', reason: 'paired-write-closed' });
+  }
+  await plugin.openRestoreModal();
+  assert.equal(writes, 0);
   assert.equal(bindings, 0);
   await plugin.onunload();
   notices.length = 0;
@@ -449,7 +675,7 @@ test('CommonJS plugin entry registers native preview, command, settings, and a s
   assert.match(view.frame.srcdoc, /frame-src 'none'/);
   assert.doesNotMatch(view.frame.srcdoc, /<script\b/i);
   assert.doesNotMatch(view.frame.srcdoc, /href="https:\/\/outside\.example"/);
-  assert.equal(view.publishButton.disabled, false);
+  assert.equal(view.publishButton.disabled, true);
   assert.equal(view.publishButton.textContent, '发布文章');
   assert.equal(view.checkButton.disabled, true);
   assert.equal(notices.length, 0);
@@ -478,8 +704,9 @@ test('preview uses a panel-sized frame and one toolbar without a permanently dis
   view.update({ html: '<p>ready</p>', canPublish: true, siteUrl: 'https://blog.example' });
   assert.equal(view.checkButton.hidden, true);
   view.update({ html: '<p>pending</p>', canPublish: false, needsCheck: true, siteUrl: 'https://blog.example' });
-  assert.equal(view.checkButton.hidden, false);
-  assert.equal(view.checkButton.disabled, false);
+  assert.equal(view.checkButton.hidden, true);
+  assert.equal(view.checkButton.disabled, true);
+  assert.equal(view.recoveryButton.disabled, false);
   view.update({ html: '<p>manual</p>', needsCheck: true, manualRequired: true, siteUrl: 'https://blog.example' });
   assert.equal(view.checkButton.hidden, true);
   assert.equal(view.publishButton.disabled, true);
@@ -495,7 +722,7 @@ test('connection settings immediately invalidate displayed publication while sav
   const view = plugin.viewFactory({});
   await view.onOpen();
   await plugin.controller.refresh();
-  assert.equal(view.publishButton.disabled, false);
+  assert.equal(view.publishButton.disabled, true);
   let release;
   plugin.saveData = () => new Promise(resolve => { release = resolve; });
   let calls = 0;
@@ -509,7 +736,7 @@ test('connection settings immediately invalidate displayed publication while sav
   release();
   await change;
   await plugin.controller.refresh();
-  assert.equal(view.publishButton.disabled, false);
+  assert.equal(view.publishButton.disabled, true);
   assert.equal(plugin.lastPreview.siteUrl, 'https://new.example');
   await view.onClose();
   await plugin.onunload();
@@ -736,7 +963,7 @@ test('English selector translates major plugin UI while preserving user values a
   assert.equal(settingComponents.filter(item => item.name === 'WordPress HTTPS site URL').at(-1).textComponent.value, 'https://blog.example');
   assert.equal(settingComponents.filter(item => item.name === 'Connection test').at(-1).buttonComponent.text, 'Test connection');
   assert.equal(plugin.command.id, 'open-blog-preview');
-  assert.deepEqual(plugin.commands.map(command => command.id), ['open-blog-preview', 'restore-published-association']);
+  assert.deepEqual(plugin.commands.map(command => command.id), ['open-blog-preview', 'recover-paired-operation']);
   assert.equal(plugin.command.name, 'Open blog preview');
   const view = plugin.viewFactory({});
   await view.onOpen();
@@ -756,12 +983,12 @@ test('English selector translates major plugin UI while preserving user values a
   assert.match(view.frame.srcdoc, /文章原题/);
   const noticesBefore = notices.length;
   await plugin.runAction('publish');
-  assert.equal(notices.at(-1), 'Wait for the preview or resolve its warnings first.');
+  assert.equal(notices.at(-1), plugin.text('paired.writeClosed'));
   assert.equal(notices.length, noticesBefore + 1);
   plugin.lastPreview = { ...preview, canPublish: true };
   plugin.controller.publish = async () => ({ status: 'needs-check', reason: 'create-write-uncertain' });
   await plugin.runAction('publish');
-  assert.match(notices.at(-1), /creation is uncertain/i);
+  assert.equal(notices.at(-1), plugin.text('paired.writeClosed'));
   assert.doesNotMatch(notices.at(-1), /create-write-uncertain/);
   plugin.lastPreview = preview;
   await plugin.updateLocale('zh-CN');
@@ -774,7 +1001,7 @@ test('English selector translates major plugin UI while preserving user values a
   view.update(pendingPreview);
   view.setBusy(true);
   await plugin.updateLocale('en');
-  assert.equal(view.checkButton.hidden, false);
+  assert.equal(view.checkButton.hidden, true);
   assert.equal(view.checkButton.disabled, true);
   assert.equal(view.publishButton.disabled, true);
   assert.equal(view.restoreButton.disabled, true);
@@ -826,7 +1053,7 @@ test('locale-only change serializes saves and redraws without touching controlle
   assert.deepEqual(calls, ['setSettings']);
   assert.deepEqual(plugin.commands.map(command => [command.id, command.name]), [
     ['open-blog-preview', 'Open blog preview'],
-    ['restore-published-association', 'Restore published article association'],
+    ['recover-paired-operation', 'Check pending operation'],
   ]);
   assert.equal(plugin.ribbonButtonEl.attributes.title, 'Open blog preview');
   assert.equal(snapshots.length, 2);
@@ -849,25 +1076,21 @@ test('locale-only change serializes saves and redraws without touching controlle
   await plugin.onunload();
 });
 
-test('locale redraw preserves the recovery modal target, typed path, and confirmation guard', async () => {
+test('locale redraw keeps paired recovery available without restoring legacy association controls', async () => {
   const main = loadMainWithSyntheticModules();
   const { app, note, listeners } = makeApp();
   const plugin = new main(app, { id: 'synthetic-wordpress' });
   await plugin.onload();
-  plugin.openRestoreModal();
-  const modal = FakeModal.last;
-  const target = modal.target;
-  modal.oldPath = 'Drafts/former.md';
+  const view = plugin.viewFactory({});
+  await view.onOpen();
   await plugin.updateLocale('en');
-  assert.equal(modal.target, target);
-  const modalSettings = settingComponents.filter(item => item.container === modal.contentEl);
-  assert.equal(modalSettings.at(-2).textComponent.value, 'Drafts/former.md');
-  assert.equal(modalSettings.at(-1).buttonComponent.text, 'Confirm restore association');
+  assert.equal(view.recoveryButton.textContent, 'Check pending operation');
+  assert.equal(view.restoreButton.disabled, true);
+  assert.equal(view.restoreButton.hidden, true);
   app.workspace.getActiveFile = () => new FakeTFile('Drafts/other.md');
   listeners.workspace['active-leaf-change']();
-  await modalSettings.at(-1).buttonComponent.click();
-  assert.equal(modal.closed, undefined);
-  assert.match(notices.at(-1), /active note or settings changed/i);
+  assert.deepEqual(await plugin.openRestoreModal(), { status: 'blocked', reason: 'paired-write-closed' });
+  assert.equal(notices.at(-1), plugin.text('paired.writeClosed'));
   await plugin.onunload();
   notices.length = 0;
 });
