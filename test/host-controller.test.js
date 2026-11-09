@@ -23,7 +23,7 @@ function references(source) {
   }));
 }
 
-function fixture({ source = '正文', files = {}, publisherHooks = {}, store = null, maxImageBytes, maxTotalImageBytes } = {}) {
+function fixture({ source = '正文', files = {}, publisherHooks = {}, store = null, maxImageBytes, maxTotalImageBytes, readOnly } = {}) {
   const note = new FakeTFile('notes/post.md');
   const settings = { siteUrl: 'https://blog.example', username: 'writer', secretRef: 'wp-password' };
   const counters = { reads: [], resolves: [], objectUrls: 0, revoked: [], probe: 0, publish: 0, checkStatus: 0 };
@@ -34,6 +34,7 @@ function fixture({ source = '正文', files = {}, publisherHooks = {}, store = n
     async save() {},
   };
   const controller = createHostController({
+    readOnly,
     getSettings: () => state.settings,
     getSelectedFile: () => state.selected,
     isFile: (file) => file instanceof FakeTFile,
@@ -78,6 +79,24 @@ function fixture({ source = '正文', files = {}, publisherHooks = {}, store = n
   });
   return { controller, state, counters, note, fileMap, memoryStore };
 }
+
+test('paired candidate local preview rejects direct legacy writes checks and association changes without reading the old store', async () => {
+  let storeReads = 0;
+  const scenario = fixture({ readOnly: true, store: {
+    load() { storeReads += 1; throw new Error('old store touched'); },
+  } });
+  const preview = await scenario.controller.refresh();
+  assert.match(preview.html, /正文/);
+  assert.equal(preview.canPublish, false);
+  assert.equal(storeReads, 0);
+  for (const method of ['publish', 'checkStatus', 'restoreAssociation', 'testConnection']) {
+    assert.deepEqual(await scenario.controller[method]('old.md'), { status: 'blocked', reason: 'paired-write-closed' });
+  }
+  scenario.note.path = 'notes/moved.md';
+  assert.equal(await scenario.controller.noteRenamed(scenario.note, 'notes/post.md'), false);
+  assert.equal(storeReads, 0);
+  assert.equal(scenario.counters.probe + scenario.counters.publish + scenario.counters.checkStatus, 0);
+});
 
 test('settings whitelist drops plaintext or unknown fields and never promotes them to secretRef', () => {
   assert.deepEqual(sanitizeSettings({

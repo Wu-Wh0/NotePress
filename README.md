@@ -8,7 +8,7 @@ The published **0.2.0** release is a desktop Obsidian plugin that uses WordPress
 
 > Use [published releases](https://github.com/Wu-Wh0/NotePress/releases) for installable packages. The repository is currently private; source and release downloads require an authorized GitHub account. NotePress 0.2.0 uses the new `notepress` ID. If you have version 0.1.0 (`wordpress-publisher`), read the migration section before installing it.
 
-Development is moving toward paired WordPress and Obsidian plugins sharing a Markdown working draft. The first WordPress source slice provides authenticated capability discovery, article listing and article reading only. Shared draft saving, import/handoff, trusted server preview and publishing are not implemented. The instructions below describe the published 0.2.0 Obsidian release; see [Development](#development) for the new direction.
+Development is moving toward paired WordPress and Obsidian plugins sharing a Markdown working draft. The WordPress development candidate includes shared draft storage, controlled APIs, an author editing interface, restricted preview, same-post publishing, media and operation recovery. The desktop development host now includes explicit paired operation recovery and retains confirmed journal records; its publication and association writes remain disabled. Import/writeback and the complete paired workflow remain unfinished. Implemented behavior and limits are defined in [the protocol](docs/protocol.md). The instructions below describe the published 0.2.0 Obsidian release; see [Development](#development) for the new direction.
 
 [Installation](#installation) · [First publish](#first-publish) · [Upgrading from 0.1.0](#upgrading-from-010) · [Supported content](#supported-content) · [Development](#development)
 
@@ -124,12 +124,12 @@ WordPress native REST has no atomic transaction or compare-and-swap guarantee. A
 
 The product direction is one NotePress plugin on WordPress and one on desktop Obsidian, maintained in this repository and distributed as separate install packages. The intended workflow uses explicit draft handoff, conflict detection and author publishing while preserving the same post ID. Ordinary authors will not need another community plugin, a custom theme, CLI/SSH, Composer, Node/Astro, Python, WSL or a persistent bridge.
 
-The WordPress source in `wordpress/notepress/` is an early read-only implementation: authenticated capabilities, a paginated list of the author's ordinary posts and selected-article reads. It has no Markdown editor, shared draft writes, media writes or publication routes. The Obsidian client is not yet connected to this protocol. See [docs/protocol.md](docs/protocol.md) for the implemented contract. A development WordPress ZIP is not a complete paired release, and missing or incompatible server support must never trigger a silent fallback to old body overwrites.
+The WordPress source in `wordpress/notepress/` provides the controlled development candidate described in [docs/protocol.md](docs/protocol.md), including article reads, shared draft and publication services, author controls, media and exact operation recovery. The Obsidian development host provides local preview and explicit paired operation recovery, without clearing confirmed records or advancing a shared baseline. Isolated native checks cover multiple-window lock/file protection, real WordPress HTTPS recovery and repeated reads, and recovery from a retained confirmed journal in a new application process. Its old publication and association write paths are disabled; import, handoff, safe local writeback and the complete paired workflow remain unfinished. These checks do not establish new publication, user checkpoint completion or secret persistence across application restarts. A development WordPress ZIP is not a complete paired release, and missing or incompatible server support must never trigger a silent fallback to old body overwrites.
 
 Build the WordPress candidate with `npm run build:wordpress`; `dist/notepress-wordpress.zip` is for an isolated test site only. Its [plugin readme](wordpress/notepress/readme.txt) records the tested environment and installation boundary.
 
-An internal PHP Markdown/MathML renderer now validates the bounded content subset
-without opening external write or preview routes. Its dependencies, source hashes
+The PHP Markdown/MathML renderer validates the bounded content subset for the
+controlled writing and preview services. Its dependencies, source hashes
 and licenses are bundled in the WordPress ZIP. See the
 [rendering contract](docs/protocol.md#internal-authoritative-rendering-candidate)
 for syntax, budgets, canonical media references and verification limits.

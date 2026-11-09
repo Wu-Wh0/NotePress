@@ -8,7 +8,7 @@
 
 > 安装请以 [Releases 中已发布的版本](https://github.com/Wu-Wh0/NotePress/releases)为准。仓库当前为私有，源码和发行下载仅对有权 GitHub 账号开放。NotePress 0.2.0 使用新 ID `notepress`。如果已安装 0.1.0（`wordpress-publisher`），请先阅读迁移说明。
 
-开发方向已转为 WordPress 与 Obsidian 配对插件，共享 Markdown 工作稿。首个 WordPress 源码切片仅提供需鉴权的能力查询、文章列表和读取；共享工作稿保存、导入交接、可信服务端预览及发布尚未实现。下方使用说明针对已发布的 0.2.0，双端方向见[开发](#开发)。
+开发方向已转为 WordPress 与 Obsidian 配对插件，共享 Markdown 工作稿。WordPress 开发候选已有共享工作稿存储、受控接口、后台作者入口、受限预览、同 ID 发布、媒体及原操作恢复；桌面开发宿主已接入显式配对原操作恢复，确认后的 journal 记录仍保留，发布与关联写入入口保持关闭。导入写回及完整配对流程仍未完成。已实现行为及限制以[协议](docs/protocol.md)为准。下方使用说明针对已发布的 0.2.0，双端方向见[开发](#开发)。
 
 [安装](#安装) · [首次发布](#首次发布) · [从 0.1.0 升级](#从-010-升级) · [支持的内容](#支持的内容) · [开发](#开发)
 
@@ -124,7 +124,7 @@ WordPress 原生 REST 不提供原子事务或比较后写入保证。远端修�
 
 产品方向是在 WordPress 与桌面 Obsidian 各安装一个 NotePress 插件，同一仓库维护，分别生成安装包。目标是通过明确交接工作稿、冲突检测和作者发布维护同一文章 ID；普通作者不需要其他社区插件、自定义主题、CLI/SSH、Composer、Node/Astro、Python、WSL 或额外常驻桥接。
 
-`wordpress/notepress/` 当前是只读实现：需鉴权的能力查询、作者自己的普通文章分页列表和选中文章读取。它没有 Markdown 编辑器、共享工作稿写入、媒体写入或发布路由，Obsidian 客户端也尚未接入此协议。已实现合同见 [docs/protocol.md](docs/protocol.md)。开发版 WordPress ZIP 不代表完整配对发行；缺少或不兼容服务端时，不能静默退回旧正文覆盖。
+`wordpress/notepress/` 提供 [docs/protocol.md](docs/protocol.md) 描述的受控开发候选，包含文章读取、共享工作稿与发布服务、后台作者操作、媒体及准确结果恢复。Obsidian 开发宿主提供本地预览与显式配对原操作恢复，不清除已确认记录或推进共同基线。隔离原生验收已覆盖多窗口锁与文件保护、真实 WordPress HTTPS 恢复与重复读取，以及新应用进程从保留的 confirmed journal 恢复；不代表首次发布、用户检查点完成语义或密钥跨重启持久化通过。旧发布与关联写入路径关闭，导入、交接、安全本地写回及完整配对流程尚未完成。开发版 WordPress ZIP 不代表完整配对发行；缺少或不兼容服务端时，不能静默退回旧正文覆盖。
 
 运行 `npm run build:wordpress` 生成 `dist/notepress-wordpress.zip`，仅用于隔离测试站。[插件说明](wordpress/notepress/readme.txt)记录实测环境与安装边界。
 

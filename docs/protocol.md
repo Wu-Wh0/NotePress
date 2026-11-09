@@ -1901,9 +1901,9 @@ newly authorized intent. Responses and recovery reads remain bound to the origin
 site, actor, post, operation and hash. An unverified write acknowledgement is an
 unknown outcome, never a rollback receipt or an automatic retry.
 
-This transport module does not switch the existing desktop host, migrate
+This transport module alone does not supply a host writing workflow, migrate
 associations or journals, import notes, or grant preview/publication eligibility.
-Those workflows require their own explicit state transitions and acceptance.
+The limited host recovery integration below does not enable those workflows.
 
 ### Desktop paired operation journal
 
@@ -1947,7 +1947,42 @@ must finish and verify its checkpoint/association before acknowledging the exact
 confirmed-envelope digest. Acknowledgement writes a null slot with a new local
 generation. It cannot clear a pending or changed record.
 
-This module remains a dormant host prerequisite. It does not implement common
-baselines, selected-note association, remote import, source conversion or a host
-writer. Actual multiple-window integration, lifecycle recovery and author UI
-still require separate acceptance.
+The desktop host now constructs a main-Window-owned paired runtime without
+network activity on load. An explicit pending-operation command or preview
+button probes the configured site/actor and reads this separate journal; an
+occupied slot is recovered under its Web Lock through the original operation
+GET. Recovery does not depend on an active Markdown note. Full results remain
+transient; the UI reports only a short outcome. Confirmed records are retained.
+There is no ordinary host reserve, acknowledgement, clearing, terminal-metadata
+confirmation, note writeback or checkpoint advancement.
+
+The candidate's old publishing, status-reconciliation and association-restoration
+entry points refuse, including direct controller calls; local preview remains
+available. No unavailable paired capability falls back to the old writer.
+Settings, selection, owner-window invalidation and unload abort or invalidate
+the host call and prevent later recovery dispatch/UI results. An already-started
+journal confirmation can still settle durably; cancellation is not rollback.
+This does not implement common baselines, selected-note association, import,
+source conversion or a host writer. Isolated native acceptance covers
+multiple-window lock/file protection with a SIMULATED network, and separately
+real WordPress HTTPS original-operation recovery and repeated reads with
+restricted site trust. A further new application process loaded the retained
+confirmed journal through the ordinary runtime and journal, recovered the
+original operation once, and preserved the exact record bytes and receipt.
+This journal cold-recovery check used a newly configured test credential; it
+does not establish secret persistence across restarts, a user checkpoint or the
+complete paired author workflow.
+
+Selection invalidation also applies to changing the active workspace leaf.
+An action started while focus changes into a preview leaf may become stale;
+select the intended leaf before starting, or use the ordinary recovery command
+without switching leaves. A stale read does not authorize a new write; keep the
+existing journal intact.
+
+The separate `test/fixtures/paired-host-native-entry.js` build adds isolated
+SIMULATED controls around the same runtime and journal for native acceptance.
+The HTTPS fixture factory supports separately bound test builds. Neither is the
+normal entry or a release package. Synthetic completion records and
+acknowledgement cannot serve as a user checkpoint, and test credentials,
+certificates, machine paths and runtime evidence are not part of the normal
+build.

@@ -190,6 +190,7 @@ function createHostController(deps = {}) {
   }
 
   async function noteRenamed(file, oldPath) {
+    if (deps.readOnly === true) return false;
     const selected = deps.getSelectedFile();
     if (!deps.isFile(file) || file !== selected || String(file.extension).toLowerCase() !== 'md'
         || typeof oldPath !== 'string' || !oldPath || oldPath === file.path) return false;
@@ -383,15 +384,19 @@ function createHostController(deps = {}) {
     try { rendered = deps.renderArticle({ source, title, assetUrls }); }
     catch { rendered = { blocked: true, html: '', issues: [] }; }
     const pathHash = sha256(Buffer.from(notePath, 'utf8'));
-    let noteID;
+    let noteID = pathHash;
     let associationBlocked = false;
     let store;
     try {
-      store = deps.getStore(settings);
-      if (!store || typeof store.load !== 'function') throw new Error('store_unavailable');
-      const binding = typeof store.resolve === 'function' ? await store.resolve(pathHash) : { noteID: pathHash, retired: false };
-      noteID = binding.noteID;
-      associationBlocked = binding.retired || !noteID;
+      if (deps.readOnly === true) {
+        store = null;
+      } else {
+        store = deps.getStore(settings);
+        if (!store || typeof store.load !== 'function') throw new Error('store_unavailable');
+        const binding = typeof store.resolve === 'function' ? await store.resolve(pathHash) : { noteID: pathHash, retired: false };
+        noteID = binding.noteID;
+        associationBlocked = binding.retired || !noteID;
+      }
     } catch { associationBlocked = true; noteID = null; }
     if (proposal?.newPath === notePath) associationBlocked = true;
     const contentIssues = [...new Set(resolved.issues)];
@@ -406,7 +411,7 @@ function createHostController(deps = {}) {
       noteID, note, notePath, title, source, settings, key, startRevision,
       images: resolved.images, refs, html: rendered?.html || '', issueCodes: [...new Set(contentIssues)],
     };
-    const receiptState = noteID ? await receiptFor(snapshot) : { receipt: null, store };
+    const receiptState = noteID && deps.readOnly !== true ? await receiptFor(snapshot) : { receipt: null, store };
     if (stale()) {
       revoke(candidateUrls);
       return { status: 'stale', html: '', issues: [], noteID, canPublish: false };
@@ -423,7 +428,7 @@ function createHostController(deps = {}) {
         html: snapshot.html,
         issues: publicIssues([...snapshot.issueCodes, ...(snapshot.receipt?.manualRequired ? ['manual_check'] : [])]),
         noteID,
-        canPublish: snapshot.issueCodes.length === 0 && snapshot.receipt?.needsCheck !== true,
+        canPublish: deps.readOnly !== true && snapshot.issueCodes.length === 0 && snapshot.receipt?.needsCheck !== true,
         siteUrl: strictSiteLink(settings.siteUrl)?.value || '',
         publishedLink: snapshot.receipt?.link || '',
         dirty: snapshot.receipt?.dirty === true,
@@ -493,6 +498,7 @@ function createHostController(deps = {}) {
   }
 
   async function testConnection() {
+    if (deps.readOnly === true) return { status: 'blocked', reason: 'paired-write-closed' };
     if (disposed) return { status: 'blocked', reason: 'disposed' };
     const settings = currentSettings();
     if (!settings.siteUrl || !settings.username || !settings.secretRef) return { status: 'blocked', reason: 'settings_missing', message: issueMessage('settings_missing') };
@@ -519,6 +525,7 @@ function createHostController(deps = {}) {
   }
 
   async function publish() {
+    if (deps.readOnly === true) return { status: 'blocked', reason: 'paired-write-closed' };
     return exclusive(async () => {
       if (disposed) return { status: 'blocked', reason: 'disposed' };
       const result = await collect();
@@ -546,6 +553,7 @@ function createHostController(deps = {}) {
   }
 
   async function checkStatus() {
+    if (deps.readOnly === true) return { status: 'blocked', reason: 'paired-write-closed' };
     return exclusive(async () => {
       if (disposed) return { status: 'blocked', reason: 'disposed' };
       const result = await collect();
@@ -580,6 +588,7 @@ function createHostController(deps = {}) {
   }
 
   async function restoreAssociation(oldPath, token = captureAssociationTarget()) {
+    if (deps.readOnly === true) return { status: 'blocked', reason: 'paired-write-closed' };
     return exclusive(async () => {
       if (typeof oldPath !== 'string' || !oldPath || oldPath.length > 4096
           || /[\u0000-\u001f\u007f\\:]/u.test(oldPath) || oldPath.startsWith('/')
