@@ -75,7 +75,7 @@ class FakePluginSettingTab {
 class FakeModal {
   constructor(app) { this.app = app; this.contentEl = new FakeElement('section'); FakeModal.last = this; }
   open() { this.onOpen(); }
-  close() { this.closed = true; }
+  close() { this.closed = true; this.onClose?.(); }
 }
 
 const settingComponents = [];
@@ -122,6 +122,96 @@ const fakeObsidian = {
   FileSystemAdapter: FakeFileSystemAdapter, Notice: FakeNotice,
   Modal: FakeModal,
 };
+
+test('selected article commands open a native no-network modal with no inferred association and invalidate on host events', async () => {
+  const Main = loadMainWithSyntheticModules();
+  const { app, listeners, note } = makeApp();
+  let secretReads = 0;
+  app.secretStorage.getSecret = () => { secretReads++; throw new Error('must remain lazy'); };
+  const plugin = new Main(app, { id: 'synthetic-wordpress' });
+  await plugin.onload();
+  const saves = plugin.savedData;
+  const command = plugin.commands.find(item => item.id === 'check-current-paired-article');
+  assert.equal(command.name, '检查当前笔记关联文章');
+  command.callback();
+  const modal = plugin.articleModal;
+  assert.equal(modal.unassociated, true);
+  assert.equal(modal.runtime.snapshot().status, 'idle');
+  assert.equal(secretReads, 0);
+  listeners.workspace['active-leaf-change']();
+  assert.equal(modal.runtime.snapshot().status, 'stale');
+  await plugin.updateLocale('en');
+  assert.equal(plugin.commands.find(item => item.id === 'select-paired-article').name, 'Select article and check');
+  assert.equal(plugin.commands.filter(item => item.id === 'recover-paired-operation').length, 1);
+  assert.ok(modal.contentEl.children.some(element => element.textContent === 'Article check'));
+  await plugin.updateSetting('username', 'changed-author');
+  assert.equal(modal.runtime.snapshot().result, null);
+  assert.equal(secretReads, 0);
+  assert.equal(plugin.getJournalStore(), null);
+  assert.equal(saves.siteUrl, plugin.settings.siteUrl);
+  const nextFile = new FakeTFile('next.md');
+  app.workspace.getActiveFile = () => nextFile;
+  plugin.commands.find(item => item.id === 'select-paired-article').callback();
+  const nextModal = plugin.articleModal;
+  listeners.workspace['editor-change']({}, { file: nextFile });
+  assert.equal(nextModal.runtime.snapshot().status, 'stale');
+  nextModal.close();
+  assert.equal(plugin.articleModal, null);
+  assert.equal(modal.opened, false);
+  plugin.openArticleCheck();
+  await plugin.onunload();
+  assert.equal(plugin.articleModal, null);
+  assert.equal(secretReads, 0);
+  assert.equal(note.path, 'Drafts/post.md');
+  notices.length = 0;
+});
+
+test('selected article host injects reader trust without borrowing recovery clients or journal storage', async () => {
+  const Main = loadMainWithSyntheticModules();
+  const { app, listeners } = makeApp();
+  const owner = { closed: false, location: { href: 'app://obsidian.md/index.html' },
+    addEventListener() {}, removeEventListener() {} };
+  owner.window = owner;
+  owner.document = { defaultView: owner };
+  app.workspace.containerEl = { ownerDocument: { defaultView: owner } };
+  app.secretStorage.getSecret = () => 'SYNTHETIC_SECRET';
+  const calls = [];
+  let options;
+  const plugin = new Main(app, { id: 'synthetic-wordpress' }, {
+    createClient: () => { throw new Error('recovery client must not be borrowed'); },
+    createJournal: () => { throw new Error('journal must not be opened'); },
+  }, {
+    trustedCa: { siteUrl: 'https://blog.example', certificate: Buffer.from('SYNTHETIC_CA') },
+    createClient: supplied => {
+      options = supplied;
+      return {
+        probe: async () => ({ site: { id: 'synthetic-site' }, ownerID: 23 }),
+        listPosts: async () => ({ page: 1, totalPages: 1, total: 1,
+          items: [{ id: 41, title: 'synthetic', status: 'draft' }] }),
+        checkPostChanges: async post => { calls.push(['changes', post]); },
+        getWork: async post => { calls.push(['work', post]); return {
+          post, workState: 'unmanaged', revision: 0, workComparison: 'baseline-required' }; },
+      };
+    },
+  });
+  await plugin.onload();
+  const selectedNote = new FakeTFile('different.md');
+  app.workspace.getActiveFile = () => selectedNote;
+  plugin.commands.find(command => command.id === 'select-paired-article').callback();
+  const modal = plugin.articleModal;
+  await modal.runtime.listPage();
+  modal.runtime.select(modal.runtime.snapshot().items[0]);
+  await modal.runtime.checkSelected();
+  assert.deepEqual(calls, [['changes', 41], ['work', 41]]);
+  assert.equal(options.trustedCa.toString(), 'SYNTHETIC_CA');
+  assert.equal(modal.runtime.snapshot().status, 'checked');
+  app.workspace.getActiveFile = () => null;
+  listeners.vault.delete(selectedNote);
+  assert.equal(modal.runtime.snapshot().status, 'stale');
+  await plugin.onunload();
+  assert.equal(plugin.articleModal, null);
+  notices.length = 0;
+});
 
 function loadMainWithSyntheticModules() {
   const entry = require.resolve('../src/main');
@@ -963,7 +1053,9 @@ test('English selector translates major plugin UI while preserving user values a
   assert.equal(settingComponents.filter(item => item.name === 'WordPress HTTPS site URL').at(-1).textComponent.value, 'https://blog.example');
   assert.equal(settingComponents.filter(item => item.name === 'Connection test').at(-1).buttonComponent.text, 'Test connection');
   assert.equal(plugin.command.id, 'open-blog-preview');
-  assert.deepEqual(plugin.commands.map(command => command.id), ['open-blog-preview', 'recover-paired-operation']);
+  assert.deepEqual(plugin.commands.map(command => command.id), [
+    'open-blog-preview', 'recover-paired-operation', 'select-paired-article', 'check-current-paired-article',
+  ]);
   assert.equal(plugin.command.name, 'Open blog preview');
   const view = plugin.viewFactory({});
   await view.onOpen();
@@ -1054,6 +1146,8 @@ test('locale-only change serializes saves and redraws without touching controlle
   assert.deepEqual(plugin.commands.map(command => [command.id, command.name]), [
     ['open-blog-preview', 'Open blog preview'],
     ['recover-paired-operation', 'Check pending operation'],
+    ['select-paired-article', 'Select article and check'],
+    ['check-current-paired-article', 'Check current note article association'],
   ]);
   assert.equal(plugin.ribbonButtonEl.attributes.title, 'Open blog preview');
   assert.equal(snapshots.length, 2);

@@ -6,10 +6,13 @@ const path = require('node:path');
 const { createHostController, sanitizeSettings } = require('./host-controller');
 const { extractImageReferences, renderArticle } = require('./article');
 const { createPairedHostRuntime } = require('./paired-host-runtime');
+const { createPairedArticleRuntime } = require('./paired-article-runtime');
+const { createPairedArticleView } = require('./paired-article-view');
 const { readPreviewCss, safeCustomCss } = require('./preview-css');
 const { LANGUAGES, normalizeLocale, translate, issueMessage } = require('./i18n');
 
 const { Plugin, ItemView, PluginSettingTab, Setting, SecretComponent, MarkdownView, TFile, FileSystemAdapter, Notice } = obsidian;
+const PairedArticleView = createPairedArticleView(obsidian.Modal);
 const VIEW_TYPE = 'native-wordpress-preview';
 const CONTENT_SECURITY_POLICY = "default-src 'none'; img-src blob: data:; font-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
 const BASE_CSS = 'html,body{margin:0;padding:0;background:var(--background-primary,#17191d);color:var(--text-normal,#e5e7eb);font-family:var(--font-text,system-ui,sans-serif)}body{padding:1.25rem;line-height:1.65}article{max-width:48rem;min-width:0;margin:0 auto;overflow-wrap:anywhere}img{max-width:100%;height:auto}article pre{max-width:100%;box-sizing:border-box;overflow-x:auto;white-space:pre;overflow-wrap:normal}article table{display:block;max-width:100%;overflow-x:auto}.math-scroll{max-width:100%;overflow-x:auto}.wiki-link-text{color:var(--text-accent,#93b4f4)}';
@@ -313,10 +316,12 @@ class BlogSettingsTab extends PluginSettingTab {
 class NativeWordPressPlugin extends Plugin {
   #recoveryDependencies;
   #pairedRuntime;
+  #articleDependencies;
 
-  constructor(app, manifest, recoveryDependencies = {}) {
+  constructor(app, manifest, recoveryDependencies = {}, articleDependencies = {}) {
     super(app, manifest);
     this.#recoveryDependencies = recoveryDependencies;
+    this.#articleDependencies = articleDependencies;
   }
 
   text(key) {
@@ -328,9 +333,13 @@ class NativeWordPressPlugin extends Plugin {
       this.removeCommand('open-blog-preview');
       this.removeCommand('restore-published-association');
       this.removeCommand('recover-paired-operation');
+      this.removeCommand('select-paired-article');
+      this.removeCommand('check-current-paired-article');
     }
     this.addCommand({ id: 'open-blog-preview', name: this.text('command.openPreview'), callback: () => { void this.openPreview(); } });
     this.addCommand({ id: 'recover-paired-operation', name: this.text('paired.recover'), callback: () => this.runPairedAction('recover') });
+    this.addCommand({ id: 'select-paired-article', name: this.text('article.commandSelect'), callback: () => this.openArticleCheck() });
+    this.addCommand({ id: 'check-current-paired-article', name: this.text('article.commandCurrent'), callback: () => this.openArticleCheck(true) });
     this.commandsRegistered = true;
   }
 
@@ -368,7 +377,7 @@ class NativeWordPressPlugin extends Plugin {
       getDirectory: () => this.getPairedJournalDirectory(),
     });
     if (ownerWindow?.addEventListener) {
-      const closed = () => { this.invalidatePairedRecovery(); this.#pairedRuntime.dispose(); };
+      const closed = () => { this.articleModal?.close(); this.invalidatePairedRecovery(); this.#pairedRuntime.dispose(); };
       ownerWindow.addEventListener('pagehide', closed);
       this.register(() => ownerWindow.removeEventListener('pagehide', closed));
     }
@@ -432,6 +441,8 @@ class NativeWordPressPlugin extends Plugin {
     }));
     this.registerEvent(this.app.workspace.on('editor-change', (_editor, view) => {
       const active = this.selectedFile;
+      if (active !== this.app.workspace.getActiveFile() &&
+          (!view?.file?.path || view.file.path === this.app.workspace.getActiveFile()?.path)) this.articleModal?.invalidate();
       if (!active || (view?.file?.path && view.file.path !== active.path)) return;
       this.invalidatePairedRecovery();
       this.controller.invalidate('editor-change');
@@ -439,7 +450,10 @@ class NativeWordPressPlugin extends Plugin {
     }));
     this.registerEvent(this.app.vault.on('create', (file) => this.handleVaultChange(file?.path)));
     this.registerEvent(this.app.vault.on('modify', (file) => this.handleVaultChange(file?.path)));
-    this.registerEvent(this.app.vault.on('delete', (file) => this.handleVaultChange(file?.path)));
+    this.registerEvent(this.app.vault.on('delete', (file) => {
+      this.articleModal?.invalidate();
+      this.handleVaultChange(file?.path);
+    }));
     this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
       this.invalidatePairedRecovery();
       if ([oldPath, file?.path].includes(this.settings.previewCssPath)) this.refreshStyle();
@@ -494,6 +508,28 @@ class NativeWordPressPlugin extends Plugin {
     }
   }
 
+  openArticleCheck(unassociated = false) {
+    if (this.unloaded) return;
+    if (this.legacyInstallState?.blocked) return this.runAction('article-check');
+    this.articleModal?.close();
+    const ownerWindow = this.app.workspace.containerEl?.ownerDocument?.defaultView;
+    const modal = new PairedArticleView(this.app, {
+      unassociated,
+      text: key => this.text(key),
+      createRuntime: () => createPairedArticleRuntime({
+        ...this.#articleDependencies,
+        ownerWindow,
+        isOwnerCurrent: owner => this.app.workspace.containerEl?.ownerDocument?.defaultView === owner,
+        getSettings: () => this.settings,
+        getSecret: reference => this.app.secretStorage?.getSecret(reference) ?? null,
+        getSelectionContext: () => ({ file: this.app.workspace.getActiveFile(), leaf: this.app.workspace.activeLeaf }),
+      }),
+      onClosed: closed => { if (this.articleModal === closed) this.articleModal = null; },
+    });
+    this.articleModal = modal;
+    modal.open();
+  }
+
   openRestoreModal() {
     return this.runAction('restoreAssociation');
   }
@@ -508,6 +544,7 @@ class NativeWordPressPlugin extends Plugin {
 
   handleVaultChange(filePath) {
     if (filePath === this.selectedFile?.path) this.invalidatePairedRecovery();
+    else if (filePath === this.app.workspace.getActiveFile()?.path) this.articleModal?.invalidate();
     if (filePath && filePath === this.settings.previewCssPath) this.refreshStyle();
     if (this.controller.invalidate('vault-change', filePath)) this.scheduleRefresh();
   }
@@ -577,6 +614,7 @@ class NativeWordPressPlugin extends Plugin {
     this.currentView?.update(this.lastPreview);
     this.restoreModal?.render();
     this.settingsTab?.display();
+    this.articleModal?.render();
     this._settingsSave = (this._settingsSave || Promise.resolve()).catch(() => {}).then(() => this.saveData(snapshot));
     try { await this._settingsSave; } catch {
       new Notice(this.text('notice.settingsSaveFailed'), 5000);
@@ -593,6 +631,7 @@ class NativeWordPressPlugin extends Plugin {
   }
 
   invalidatePairedRecovery() {
+    this.articleModal?.invalidate();
     this.recoveryRevision += 1;
     this.#pairedRuntime?.invalidate();
     this.currentView?.setBusy?.(false);
@@ -618,6 +657,7 @@ class NativeWordPressPlugin extends Plugin {
 
   async onunload() {
     this.unloaded = true;
+    this.articleModal?.close();
     this.invalidatePairedRecovery();
     this.#pairedRuntime?.dispose();
     this.styleGeneration += 1;

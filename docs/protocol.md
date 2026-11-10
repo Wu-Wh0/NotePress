@@ -296,6 +296,62 @@ their implementations and acceptance pass. The separate existing-blog
 dual-store migration still requires unique responsibility, preserved protection
 and a verified cutover; this contract does not relax that migration boundary.
 
+## Desktop selected-article read-only candidate
+
+The desktop's independent article reader negotiates `edit_posts`, `list_posts`,
+`check_post_changes`, `work_read`, and the existing change-check and work-state
+versions. It does not require publish/upload permissions or renderer availability.
+This negotiation neither replaces the operation client's stricter discovery nor
+shares its identity cache. HTTPS, application-password authentication, response
+budgets and cancellation use the existing transport.
+
+Opening the native Article check dialog makes no request. Explicit Load reads
+one metadata page (20 items); navigation is manual, including filtered empty
+pages. Selecting an exact row from the current page does not fetch its content.
+An explicit Check probes the identity, then reads that post's changes without a
+base and its work exactly once each. It does not request the basic post body,
+preview, arbitrary media or other articles. There is currently no consumable
+paired note association: the current-note command reports the missing
+association and offers selection. No legacy path/hash record is promoted to a
+paired association. Temporary selection is not persisted.
+
+The reader verifies both complete snapshot digests with the existing canonical
+encoding. Public and native fingerprints remain different domains. It projects
+only the documented native-state fields from the public snapshot and requires
+exact agreement with work.current. Public owner state/epoch must also agree
+with work authority; retained work identity, revision, native base and content
+digest are checked independently. A visible mismatch refuses the combined
+observation with no automatic third read. These checks do not make the two GETs
+atomic, exclude ABA or prove that the state remains unchanged afterward.
+Media alt metadata retains its exact `{exists, value}` representation in every
+snapshot: absence is `false/null`, while a present value is a string, including
+the empty string. These states remain distinct in the complete fingerprint.
+
+No local common baseline is available. The UI reports first alignment is
+required, separately describing any retained server work and its comparison
+against the observed native state. It does not claim local equality, a
+remote-only change, conflict resolution, trusted public Markdown or write
+eligibility. It uses native text only and does not display remote bodies,
+public-source material, raw errors or credentials.
+
+The owner is the fixed workspace main Window. Modal, page/row, settings,
+identity, note/leaf and lifetime changes invalidate old results. The reader has
+its own abort/revision state, no journal/directory dependency and no write
+methods. It neither requires an empty operation slot nor changes ordinary
+operation recovery. Closing, reopening and unload suppress late success and
+failure. No reserve, acknowledgement, baseline/association/note write,
+publication or polling is introduced. Core authentication usage metadata is
+outside this business-state read-only promise.
+
+Separate isolated real WordPress HTTPS and native desktop acceptance cover one
+metadata page, explicit selection of a synthetic post, both changes/work reads,
+the no-common-baseline and retained-work result, and closing/reopening without
+extra requests. Local tests cover additional pagination, permission refusal,
+projection mismatches and in-flight invalidation; these are not additional
+native-run claims. Test resources and credentials were restored or removed
+after the run. This does not establish import, common-baseline persistence or
+the complete paired workflow.
+
 ## Selected-article reconciliation contract (external workflow not implemented)
 
 The change check above is an observation, not a reconciliation service. This
