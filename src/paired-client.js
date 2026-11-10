@@ -386,4 +386,216 @@ function createPairedWordPressClient(options) {
   };
 }
 
-module.exports = { createPairedWordPressClient, pairedRequestHash };
+function createPairedArticleReadClient(options) {
+  const fixed = { ...options };
+  if (Buffer.isBuffer(fixed.trustedCa)) fixed.trustedCa = Buffer.from(fixed.trustedCa);
+  const { origin, basePath, requestJson } = createRestConnection(fixed);
+  let binding;
+  let observation;
+  const route = value => '/notepress/v1/' + value;
+  const digest = (schema, value) => schema + ':sha256:' +
+    crypto.createHash('sha256').update(canonical(value), 'utf8').digest('hex');
+  const nativeStrings = ['post_type', 'post_status', 'post_title', 'post_content', 'post_content_filtered',
+    'post_excerpt', 'post_name', 'guid', 'post_date', 'post_date_gmt', 'post_modified', 'post_modified_gmt',
+    'comment_status', 'ping_status', 'permalink'];
+  const nativeIntegers = ['ID', 'post_author', 'post_parent', 'menu_order'];
+
+  function current() {
+    requireInput(binding !== undefined);
+    return binding;
+  }
+
+  function bound(value, post) {
+    requireResponse(plain(value) && value.site === current().site.id &&
+      value.actor === current().ownerID && value.post === post);
+  }
+
+  function snapshot(value, schema, post) {
+    const publicState = schema === 'np-public-v1';
+    requireResponse(keys(value, publicState ?
+      ['domain', 'schema', 'content_rules', 'site', 'post_id', 'owner', 'native', 'source', 'terms', 'media'] :
+      ['domain', 'schema', 'content_rules', 'site', 'post_id', 'native', 'terms', 'media']) &&
+      value.domain === (publicState ? 'notepress-public' : 'notepress-native-state') &&
+      value.schema === schema && value.content_rules === 'np-content-v1' &&
+      value.site === current().site.id && value.post_id === post &&
+      keys(value.native, [...nativeStrings, ...nativeIntegers, 'post_password_present', 'featured_media']) &&
+      nativeStrings.every(name => typeof value.native[name] === 'string') &&
+      nativeIntegers.every(name => Number.isSafeInteger(value.native[name]) &&
+        (name === 'menu_order' || value.native[name] >= 0)) &&
+      value.native.ID === post && value.native.post_author === current().ownerID &&
+      value.native.post_type === 'post' && ['draft', 'publish'].includes(value.native.post_status) &&
+      value.native.post_password_present === false &&
+      keys(value.native.featured_media, ['exists', 'id']) &&
+      typeof value.native.featured_media.exists === 'boolean' &&
+      (value.native.featured_media.exists ? integer(value.native.featured_media.id, 1) :
+        value.native.featured_media.id === null) &&
+      Array.isArray(value.terms) && Array.isArray(value.media) && value.media.length <= 32);
+    requireResponse(value.terms.every(term => keys(term, ['taxonomy', 'term_taxonomy_id', 'term_id',
+      'name', 'slug', 'description', 'parent', 'term_order']) &&
+      ['category', 'post_tag'].includes(term.taxonomy) &&
+      ['name', 'slug', 'description'].every(name => typeof term[name] === 'string') &&
+      ['term_taxonomy_id', 'term_id'].every(name => integer(term[name])) &&
+      ((typeof term.parent === 'string' && /^(?:0|[1-9][0-9]*)$/u.test(term.parent) &&
+        Number.isSafeInteger(Number(term.parent))) || integer(term.parent)) &&
+      Number.isSafeInteger(term.term_order)));
+    const image = value => keys(value, ['url', 'sha256', 'width', 'height', 'mime']) &&
+      typeof value.url === 'string' && typeof value.sha256 === 'string' && HASH.test(value.sha256) &&
+      integer(value.width, 1) && integer(value.height, 1) &&
+      ['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif'].includes(value.mime);
+    requireResponse(value.media.every((media, index) => keys(media, ['id', 'owner', 'status', 'mime',
+      'title', 'caption', 'description', 'alt', 'source', 'variants']) &&
+      integer(media.id, 1) && (index === 0 || media.id > value.media[index - 1].id) && integer(media.owner) &&
+      ['status', 'mime', 'title', 'caption', 'description'].every(name => typeof media[name] === 'string') &&
+      keys(media.alt, ['exists', 'value']) && typeof media.alt.exists === 'boolean' &&
+      (media.alt.exists ? typeof media.alt.value === 'string' : media.alt.value === null) &&
+      image(media.source) && media.mime === media.source.mime && Array.isArray(media.variants) &&
+      media.variants.every(variant => {
+        if (!plain(variant)) return false;
+        const { name, ...variantImage } = variant;
+        return typeof name === 'string' && /^[A-Za-z0-9_.-]+$/u.test(name) && image(variantImage);
+      })));
+    if (publicState) {
+      requireResponse(keys(value.owner, ['managed', 'writer', 'epoch', 'state', 'schema']) &&
+        value.owner.schema === 'np-owner-v1' &&
+        (value.owner.managed === false ?
+          value.owner.writer === null && value.owner.epoch === 0 && value.owner.state === 'unmanaged' :
+          value.owner.managed === true && value.owner.writer === 'notepress' &&
+          integer(value.owner.epoch, 1) && ['active', 'frozen'].includes(value.owner.state)) &&
+        keys(value.source, ['exists', 'markdown', 'content_version']) &&
+        value.source.exists === false && value.source.markdown === null && value.source.content_version === null);
+    }
+    canonical(value);
+  }
+
+  function verifiedCurrent(value, schema, post) {
+    requireResponse(plain(value) && value.schema === schema && typeof value.fingerprint === 'string');
+    snapshot(value.snapshot, schema, post);
+    requireResponse(value.fingerprint === digest(schema, value.snapshot));
+  }
+
+  return Object.freeze({
+    async probe() {
+      const [user, discovery] = await Promise.all([
+        requestJson({ route: '/wp/v2/users/me', query: { context: 'edit' } }),
+        requestJson({ route: route('capabilities') }),
+      ]);
+      requireResponse(integer(user?.id, 1) && plain(user.capabilities));
+      if (user.capabilities.edit_posts !== true) {
+        throw new WordPressClientError('Post reading capability is required', { code: 'MISSING_CAPABILITY' });
+      }
+      if (discovery?.protocol?.version !== '1-controlled-candidate' ||
+          discovery.protocol.mode !== 'paired-controlled' ||
+          !['list_posts', 'check_post_changes', 'work_read'].every(name => discovery.features?.[name] === true) ||
+          discovery.versions?.change_check !== 'np-change-check-v1' ||
+          discovery.versions?.change_check_fingerprint !== 'np-public-v1' ||
+          discovery.versions?.work_state !== 'np-work-state-v1') {
+        throw new WordPressClientError('Compatible article reading is required', { code: 'PAIRED_PROTOCOL_UNSUPPORTED' });
+      }
+      const site = discovery.site;
+      requireResponse(plain(site) && site.kind === 'home-url-bound' &&
+        site.home_url === `${origin}${basePath}/` && SITE.test(site.id) &&
+        site.id === 'np-home-sha256:' + crypto.createHash('sha256').update(site.home_url).digest('hex') &&
+        discovery.actor === user.id);
+      if (binding && (binding.site.id !== site.id || binding.ownerID !== user.id)) {
+        throw new WordPressClientError('Article identity changed', { code: 'PAIRED_IDENTITY_MISMATCH' });
+      }
+      binding = { site: { ...site }, ownerID: user.id };
+      observation = undefined;
+      return copy(binding);
+    },
+    async listPosts({ page = 1, perPage = 20 } = {}) {
+      requireInput(integer(page, 1) && integer(perPage, 1) && perPage <= 100);
+      const identity = current();
+      const response = await requestJson({ route: route('posts'), query: { page, per_page: perPage } });
+      requireResponse(plain(response) && keys(response.site, ['kind', 'id', 'home_url']) &&
+        canonical(response.site) === canonical(identity.site) && response.actor === identity.ownerID &&
+        response.page === page && response.per_page === perPage && integer(response.total) &&
+        integer(response.total_pages) && response.total_pages === Math.ceil(response.total / perPage) &&
+        Array.isArray(response.items) && response.items.length <= perPage && response.items.length <= response.total &&
+        (page <= response.total_pages || response.items.length === 0) &&
+        response.items.every((item, index) => keys(item,
+          ['id', 'type', 'status', 'owner', 'title', 'modified_gmt', 'link']) &&
+          integer(item.id, 1) && (index === 0 || item.id > response.items[index - 1].id) &&
+          item.owner === identity.ownerID && item.type === 'post' && ['draft', 'publish'].includes(item.status) &&
+          ['title', 'modified_gmt', 'link'].every(name => typeof item[name] === 'string')));
+      return { page, perPage, total: response.total, totalPages: response.total_pages,
+        items: response.items.map(({ id, title, status, modified_gmt }) => ({ id, title, status, modified: modified_gmt })) };
+    },
+    async checkPostChanges(post, options = {}) {
+      requireInput(integer(post, 1) && plain(options) && Object.keys(options).every(name => name === 'base') &&
+        (!Object.hasOwn(options, 'base') ||
+          (typeof options.base === 'string' && /^np-public-v1:sha256:[a-f0-9]{64}$/u.test(options.base))));
+      current();
+      observation = undefined;
+      const response = await requestJson({ route: route(`posts/${post}/changes`),
+        ...(Object.hasOwn(options, 'base') ? { query: { base: options.base } } : {}) });
+      requireResponse(plain(response) && canonical(response.site) === canonical(current().site));
+      bound({ ...response, site: response.site.id }, post);
+      requireResponse(response.schema === 'np-change-check-v1' && response.mode === 'paired-read-only' &&
+        response.write_authorized === false);
+      verifiedCurrent(response.current, 'np-public-v1', post);
+      requireResponse(response.comparison === (!Object.hasOwn(options, 'base') ? 'baseline-required' :
+        response.current.fingerprint === options.base ? 'matches' : 'changed'));
+      observation = copy({ post, current: response.current });
+      return { post, fingerprint: response.current.fingerprint, comparison: response.comparison };
+    },
+    async getWork(post) {
+      requireInput(integer(post, 1) && observation?.post === post);
+      const observed = observation;
+      observation = undefined;
+      const response = await requestJson({ route: route(`posts/${post}/work`) });
+      bound(response, post);
+      requireResponse(response.schema === 'np-work-state-v1' && response.write_authorized === false &&
+        keys(response.authority, ['state', 'writer_epoch', 'revision']));
+      verifiedCurrent(response.current, 'np-native-state-v1', post);
+      requireResponse(response.current.write_authorized === false);
+      const original = observed.current.snapshot;
+      const projected = { domain: 'notepress-native-state', schema: 'np-native-state-v1',
+        content_rules: original.content_rules, site: original.site, post_id: original.post_id,
+        native: original.native, terms: original.terms, media: original.media };
+      if (canonical(projected) !== canonical(response.current.snapshot)) {
+        throw new WordPressClientError('Article observations differ', { code: 'ARTICLE_READ_CHANGED' });
+      }
+      const authority = response.authority;
+      const work = response.work;
+      const owner = original.owner;
+      requireResponse(integer(authority.writer_epoch) && integer(authority.revision));
+      if (authority.state === 'unmanaged') {
+        requireResponse(work === null && authority.writer_epoch === 0 && authority.revision === 0 &&
+          owner.managed === false && response.comparison === 'baseline-required');
+      } else {
+        requireResponse(['active', 'released'].includes(authority.state) && plain(work) &&
+          work.schema === 'np-work-version-v1' && work.site === current().site.id &&
+          work.actor === current().ownerID && work.post === post && integer(work.writer_epoch, 1) &&
+          integer(work.revision, 1) && typeof work.operation_id === 'string' && OPERATION.test(work.operation_id) &&
+          work.revision === authority.revision &&
+          authority.writer_epoch === work.writer_epoch + (authority.state === 'released' ? 1 : 0) &&
+          (authority.state === 'active' ? owner.managed === true && owner.state === 'active' &&
+            owner.epoch === authority.writer_epoch : owner.managed === false));
+        snapshot(work.native, 'np-native-state-v1', post);
+        requireResponse(work.base === digest('np-native-state-v1', work.native) &&
+          keys(work.content, ['domain', 'schema', 'render_version', 'markdown', 'title', 'excerpt',
+            'html', 'formulas', 'media', 'terms']) &&
+          work.content.schema === 'np-content-v2' && work.content.domain === 'notepress-complete-content' &&
+          work.content.render_version === 'np-render-v1' &&
+          ['markdown', 'title', 'excerpt', 'html', 'render_version'].every(name => typeof work.content[name] === 'string') &&
+          Array.isArray(work.content.formulas) && Array.isArray(work.content.media) &&
+          Array.isArray(work.content.terms) && work.content.terms.length <= 128 &&
+          work.content.terms.every(term => keys(term, ['taxonomy', 'term_taxonomy_id', 'term_id',
+            'name', 'slug', 'description', 'parent', 'term_order']) &&
+            ['category', 'post_tag'].includes(term.taxonomy) &&
+            ['name', 'slug', 'description'].every(name => typeof term[name] === 'string') &&
+            ['term_taxonomy_id', 'term_id', 'parent'].every(name => integer(term[name])) &&
+            Number.isSafeInteger(term.term_order)) &&
+          work.content_digest === digest('np-content-v2', work.content) &&
+          response.comparison === (work.base === response.current.fingerprint ? 'matches' : 'changed'));
+      }
+      return { post, publicFingerprint: observed.current.fingerprint,
+        nativeFingerprint: response.current.fingerprint, workState: authority.state,
+        revision: authority.revision, workComparison: response.comparison,
+        baseline: 'required', writeAuthorized: false };
+    },
+  });
+}
+
+module.exports = { createPairedWordPressClient, createPairedArticleReadClient, pairedRequestHash };

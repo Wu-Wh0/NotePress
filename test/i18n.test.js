@@ -11,6 +11,16 @@ test('locale dictionary has matching keys and non-empty strings for both support
   }
 });
 
+test('selected article messages separate missing association and baseline from work observation without enabling writing', () => {
+  for (const locale of ['zh-CN', 'en']) {
+    assert.match(translate(locale, 'article.unassociated'), locale === 'en' ? /no paired association/ : /未关联/);
+    assert.match(translate(locale, 'article.baseline'), locale === 'en' ? /No local common baseline/ : /无本地共同基线/);
+    assert.match(translate(locale, 'article.work-matches'), locale === 'en' ? /does not mean.*unchanged/ : /不是本地未变化/);
+    assert.match(translate(locale, 'article.observation'), locale === 'en' ? /not an atomic snapshot/ : /不是原子快照/);
+    assert.doesNotMatch(translate(locale, 'article.failed'), /SECRET|operation_id|request_hash|stack/);
+  }
+});
+
 test('locale normalization defaults to Simplified Chinese and rejects unsupported values', () => {
   assert.equal(normalizeLocale(undefined), 'zh-CN');
   assert.equal(normalizeLocale('en'), 'en');

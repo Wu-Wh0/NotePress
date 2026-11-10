@@ -8,11 +8,308 @@ const path = require('node:path');
 const { after, before, test } = require('node:test');
 const { URL } = require('node:url');
 const { createWordPressClient } = require('../src/wordpress-client');
-const { createPairedWordPressClient, pairedRequestHash } = require('../src/paired-client');
+const { createPairedWordPressClient, createPairedArticleReadClient, pairedRequestHash } = require('../src/paired-client');
 const crypto = require('node:crypto');
 
 let fixtureDir;
 let certPem;
+
+test('paired selected reader exposes only explicit read operations', () => {
+  assert.equal(typeof createPairedArticleReadClient, 'function');
+  const reader = createPairedArticleReadClient({ siteUrl: 'https://synthetic.invalid',
+    username: 'synthetic-author', secret: 'synthetic-secret' });
+  assert.deepEqual(Object.keys(reader).sort(), ['checkPostChanges', 'getWork', 'listPosts', 'probe']);
+});
+
+function readerCanonical(value) {
+  if (Array.isArray(value)) return '[' + value.map(readerCanonical).join(',') + ']';
+  if (value !== null && typeof value === 'object') {
+    return '{' + Object.keys(value).sort().map(name => JSON.stringify(name) + ':' + readerCanonical(value[name])).join(',') + '}';
+  }
+  const escaped = { '\\b': '\\u0008', '\\t': '\\u0009', '\\n': '\\u000a', '\\f': '\\u000c', '\\r': '\\u000d' };
+  return JSON.stringify(typeof value === 'number' ? String(value) :
+    typeof value === 'string' ? value.replace(/\r\n?/gu, '\n') : value)
+    .replace(/\\(?:u[0-9a-fA-F]{4}|["\\/bfnrt])/gu, match => escaped[match] || match);
+}
+
+function readerResponses(site) {
+  const native = Object.fromEntries(['post_type', 'post_status', 'post_title', 'post_content',
+    'post_content_filtered', 'post_excerpt', 'post_name', 'guid', 'post_date', 'post_date_gmt',
+    'post_modified', 'post_modified_gmt', 'comment_status', 'ping_status', 'permalink'].map(name => [name, '']));
+  Object.assign(native, { ID: 41, post_author: 23, post_parent: 0, menu_order: 0, post_type: 'post',
+    post_status: 'draft', post_title: '<script>not HTML</script>', post_content: 'PRIVATE_REMOTE_BODY',
+    post_password_present: false, featured_media: { exists: false, id: null } });
+  const snapshot = { domain: 'notepress-public', schema: 'np-public-v1', content_rules: 'np-content-v1',
+    site: site.id, post_id: 41, native, terms: [{ taxonomy: 'category', term_taxonomy_id: 9,
+      term_id: 7, name: '合成', slug: 'synthetic', description: '', parent: '0', term_order: 0 }], media: [],
+    owner: { managed: false, writer: null, epoch: 0, state: 'unmanaged', schema: 'np-owner-v1' },
+    source: { exists: false, markdown: null, content_version: null } };
+  snapshot.media.push({ id: 5, owner: 23, status: 'inherit', mime: 'image/png', title: 'synthetic image',
+    caption: '', description: '', alt: { exists: false, value: null },
+    source: { url: 'https://synthetic.invalid/uploads/synthetic.png',
+      sha256: 'b'.repeat(64), width: 1, height: 1, mime: 'image/png' }, variants: [] });
+  const nativeSnapshot = { domain: 'notepress-native-state', schema: 'np-native-state-v1',
+    content_rules: snapshot.content_rules, site: site.id, post_id: 41, native: { ...native },
+    terms: JSON.parse(JSON.stringify(snapshot.terms)), media: JSON.parse(JSON.stringify(snapshot.media)) };
+  const fingerprint = value => value.schema + ':sha256:' + crypto.createHash('sha256')
+    .update(readerCanonical(value)).digest('hex');
+  return {
+    fingerprint,
+    changes: { schema: 'np-change-check-v1', site, actor: 23, post: 41, mode: 'paired-read-only',
+      current: { schema: snapshot.schema, snapshot, fingerprint: fingerprint(snapshot) },
+      comparison: 'baseline-required', write_authorized: false },
+    work: { schema: 'np-work-state-v1', site: site.id, actor: 23, post: 41,
+      authority: { state: 'unmanaged', writer_epoch: 0, revision: 0 }, work: null,
+      current: { schema: nativeSnapshot.schema, snapshot: nativeSnapshot,
+        fingerprint: fingerprint(nativeSnapshot), write_authorized: false },
+      comparison: 'baseline-required', public_source: null, write_authorized: false },
+  };
+}
+
+async function articleReaderFixture(context, mutate = () => {}, discoveryMutation = () => {},
+  capabilities = { edit_posts: true }, listingMutation = () => {}, failure = null) {
+  const fixture = await pairedFixture(context, ({ req, res, route, discovery }) => {
+    if (failure) return sendJson(res, failure, { message: 'SECRET_AND_PRIVATE_RESPONSE' });
+    if (route === '/notepress/v1/posts') {
+      const query = new URL(req.url, 'https://fixture.invalid').searchParams;
+      const page = Number(query.get('page'));
+      const perPage = Number(query.get('per_page'));
+      const response = { site: discovery.site, actor: 23, page, per_page: perPage, total: 40,
+        total_pages: Math.ceil(40 / perPage), items: page === 2 ? [] : [{ id: 41, type: 'post',
+          owner: 23, status: 'draft', title: '<img src=x onerror=alert(1)>', modified_gmt: '', link: 'https://unused.invalid' }] };
+      listingMutation(response);
+      return sendJson(res, 200, response);
+    }
+    const values = readerResponses(discovery.site);
+    mutate(values, route);
+    sendJson(res, 200, route.endsWith('/changes') ? values.changes : values.work);
+  }, discovery => {
+    discovery.features.check_post_changes = true;
+    discovery.versions.change_check = 'np-change-check-v1';
+    discovery.versions.change_check_fingerprint = 'np-public-v1';
+    discoveryMutation(discovery);
+    return discovery;
+  }, capabilities);
+  const reader = createPairedArticleReadClient(baseClientOptions(fixture.siteUrl, fixture.clientOptions));
+  return { ...fixture, reader };
+}
+
+test('paired selected reader uses PHP canonical golden rules and strict read capabilities without writer privilege', async context => {
+  assert.equal(readerCanonical({ z: 1, a: 2 }), '{"a":"2","z":"1"}');
+  assert.equal(readerCanonical([1, true, null, '\n中']), '["1",true,null,"\\u000a中"]');
+  assert.equal(readerCanonical('\\n'), '"\\\\n"');
+  assert.equal(readerCanonical({ '2': 'second', '10': 'first' }), '{"10":"first","2":"second"}');
+  const fixture = await articleReaderFixture(context, () => {}, discovery => {
+    discovery.internal_renderer.available = false;
+    discovery.features.publish = false;
+  });
+  assert.equal(fixture.requests.length, 0);
+  await fixture.reader.probe();
+  await assert.rejects(fixture.client.probe(), error => error.code === 'MISSING_CAPABILITY');
+  assert.deepEqual(fixture.requests.filter(request => request.route === '/notepress/v1/posts'), []);
+  await fixture.reader.listPosts();
+  await fixture.reader.checkPostChanges(41);
+  const result = await fixture.reader.getWork(41);
+  assert.equal(result.workState, 'unmanaged');
+  assert.equal(result.baseline, 'required');
+  assert.equal(result.writeAuthorized, false);
+  assert.equal(fixture.requests.some(request => request.method !== 'GET'), false);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_REMOTE_BODY|script/);
+  assert.deepEqual(fixture.requests.filter(request => /\/posts\/41\//u.test(request.route))
+    .map(request => [request.method, request.route]), [
+    ['GET', '/notepress/v1/posts/41/changes'], ['GET', '/notepress/v1/posts/41/work'],
+  ]);
+});
+
+test('paired selected reader preserves exact PHP alt metadata in public current and retained snapshots', async context => {
+  let metadata = { exists: false, value: null };
+  let invalidTarget = null;
+  const fixture = await articleReaderFixture(context, values => {
+    const original = values.changes.current.snapshot;
+    const current = values.work.current.snapshot;
+    original.media[0].alt = invalidTarget === 'public' ? metadata : { exists: false, value: null };
+    current.media[0].alt = invalidTarget === 'current' ? metadata : original.media[0].alt;
+    if (invalidTarget === null) original.media[0].alt = current.media[0].alt = metadata;
+    const retained = JSON.parse(JSON.stringify(current));
+    if (invalidTarget === 'retained') retained.media[0].alt = metadata;
+    values.changes.current.fingerprint = values.fingerprint(original);
+    values.work.current.fingerprint = values.fingerprint(current);
+    const content = { domain: 'notepress-complete-content', schema: 'np-content-v2', render_version: 'np-render-v1',
+      markdown: 'PRIVATE_REMOTE_BODY', title: 'synthetic', excerpt: '', html: '<p>synthetic</p>',
+      formulas: [], media: [], terms: [] };
+    values.work.authority = { state: 'released', writer_epoch: 3, revision: 1 };
+    values.work.work = { schema: 'np-work-version-v1', site: original.site, actor: 23, post: 41,
+      operation_id: 'synthetic-read-only', writer_epoch: 2, revision: 1, native: retained,
+      base: values.fingerprint(retained), content, content_digest: values.fingerprint(content) };
+    values.work.comparison = values.work.work.base === values.work.current.fingerprint ? 'matches' : 'changed';
+  });
+  await fixture.reader.probe();
+  const fingerprints = [];
+  for (const valid of [{ exists: false, value: null }, { exists: true, value: '' },
+    { exists: true, value: 'PRIVATE_ALT_中文' }]) {
+    metadata = valid;
+    const checked = await fixture.reader.checkPostChanges(41);
+    fingerprints.push(checked.fingerprint);
+    const work = await fixture.reader.getWork(41);
+    assert.equal(work.workState, 'released');
+    assert.equal(work.workComparison, 'matches');
+    assert.equal(work.writeAuthorized, false);
+    assert.doesNotMatch(JSON.stringify(work), /PRIVATE_ALT|PRIVATE_REMOTE_BODY/);
+  }
+  assert.equal(new Set(fingerprints).size, 3);
+  invalidTarget = 'public';
+  const invalidMetadata = ['', null, {}, { exists: 'true', value: '' }, { exists: true },
+    { exists: true, value: null }, { exists: true, value: 0 }, { exists: false, value: '' },
+    { exists: false, value: null, extra: true }];
+  for (const invalid of invalidMetadata) {
+    metadata = invalid;
+    await assert.rejects(fixture.reader.checkPostChanges(41), error => error.code === 'INVALID_RESPONSE');
+  }
+  for (const target of ['current', 'retained']) {
+    invalidTarget = target;
+    metadata = '';
+    await fixture.reader.checkPostChanges(41);
+    await assert.rejects(fixture.reader.getWork(41), error => error.code === 'INVALID_RESPONSE');
+  }
+  assert.equal(fixture.requests.filter(request => request.route.endsWith('/changes')).length, 14);
+  assert.equal(fixture.requests.filter(request => request.route.endsWith('/work')).length, 5);
+  assert.equal(fixture.requests.every(request => request.method === 'GET'), true);
+});
+
+test('paired selected reader paginates metadata including empty pages and refuses malformed lists and arguments', async context => {
+  let changeListing = () => {};
+  const fixture = await articleReaderFixture(context, () => {}, () => {}, undefined, value => changeListing(value));
+  await fixture.reader.probe();
+  assert.equal((await fixture.reader.listPosts()).items[0].id, 41);
+  const empty = await fixture.reader.listPosts({ page: 2 });
+  assert.equal(empty.items.length, 0);
+  assert.equal(empty.totalPages, 2);
+  await fixture.reader.listPosts({ perPage: 1 });
+  await fixture.reader.listPosts({ perPage: 100 });
+  for (const alter of [
+    value => { value.actor++; }, value => { value.page++; },
+    value => { value.items.push({ ...value.items[0] }); },
+    value => { value.items[0].html = 'PRIVATE_REMOTE_BODY'; },
+    value => { value.items[0].status = 'private'; },
+    value => { value.total = 0; value.total_pages = 0; },
+  ]) {
+    changeListing = alter;
+    await assert.rejects(fixture.reader.listPosts(), error => error.code === 'INVALID_RESPONSE');
+  }
+  const count = fixture.requests.length;
+  for (const input of [{ page: 0 }, { perPage: 101 }, { page: 1.5 }]) {
+    await assert.rejects(fixture.reader.listPosts(input), error => error.code === 'INVALID_ARGUMENT');
+  }
+  for (const base of ['', null, undefined, [], 'np-native-state-v1:sha256:' + 'a'.repeat(64)]) {
+    await assert.rejects(fixture.reader.checkPostChanges(41, { base }), error => error.code === 'INVALID_ARGUMENT');
+  }
+  await assert.rejects(fixture.reader.getWork(42), error => error.code === 'INVALID_ARGUMENT');
+  assert.equal(fixture.requests.length, count);
+});
+
+test('paired selected reader rejects crossed identities fingerprints owners and visible two-read drift without retry', async context => {
+  const cases = [
+    values => { values.changes.actor++; },
+    values => { values.changes.current.snapshot.native.ID++; },
+    values => { values.changes.current.fingerprint = 'np-public-v1:sha256:' + 'a'.repeat(64); },
+    values => { values.changes.comparison = 'matches'; },
+    values => { values.work.current.snapshot.site = 'np-home-sha256:' + 'a'.repeat(64); },
+    values => { values.work.current.snapshot.native.post_title = 'changed';
+      values.work.current.fingerprint = values.fingerprint(values.work.current.snapshot); },
+    values => { values.changes.current.snapshot.owner = {
+      schema: 'np-owner-v1', managed: true, writer: 'notepress', epoch: 2, state: 'active' };
+      values.changes.current.fingerprint = values.fingerprint(values.changes.current.snapshot); },
+    values => { values.work.actor++; },
+    values => { values.work.current.fingerprint = values.changes.current.fingerprint; },
+    values => { values.work.current.snapshot.terms[0].name = 'different term';
+      values.work.current.fingerprint = values.fingerprint(values.work.current.snapshot); },
+    values => { values.changes.current.snapshot.media = [{ id: 1 }];
+      values.changes.current.fingerprint = values.fingerprint(values.changes.current.snapshot); },
+    values => { values.changes.current.snapshot.content_rules = 'unsupported';
+      values.changes.current.fingerprint = values.fingerprint(values.changes.current.snapshot); },
+    values => { values.work.authority.writer_epoch = 1; },
+    values => { values.changes.write_authorized = true; },
+    values => { values.work.current.write_authorized = true; },
+  ];
+  for (const mutate of cases) {
+    const fixture = await articleReaderFixture(context, mutate);
+    await fixture.reader.probe();
+    await assert.rejects(async () => {
+      await fixture.reader.checkPostChanges(41);
+      await fixture.reader.getWork(41);
+    }, error => ['INVALID_RESPONSE', 'ARTICLE_READ_CHANGED'].includes(error.code));
+    assert.equal(fixture.requests.filter(request => request.route.endsWith('/changes')).length, 1);
+    assert.ok(fixture.requests.filter(request => request.route.endsWith('/work')).length <= 1);
+    assert.equal(fixture.requests.some(request => request.method !== 'GET'), false);
+  }
+});
+
+test('paired selected reader checks active and released retained work digests without returning its content', async context => {
+  const term = { taxonomy: 'category', term_taxonomy_id: 9, term_id: 7, name: 'Synthetic',
+    slug: 'synthetic', description: '', parent: 0, term_order: -1 };
+  const missingName = { ...term };
+  delete missingName.name;
+  const invalidTerms = [{ category: [], post_tag: [] }, [missingName],
+    [{ ...term, term_id: '7' }], [{ ...term, parent: '0' }], [{ ...term, taxonomy: 'unknown' }]];
+  for (const [state, terms] of [['active', []], ['released', [term]]]) {
+    let corrupt = false;
+    let selectedTerms = terms;
+    const fixture = await articleReaderFixture(context, values => {
+      const original = values.changes.current.snapshot;
+      if (state === 'active') original.owner = {
+        schema: 'np-owner-v1', managed: true, writer: 'notepress', epoch: 2, state: 'active' };
+      values.changes.current.fingerprint = values.fingerprint(original);
+      const content = { domain: 'notepress-complete-content', schema: 'np-content-v2', render_version: 'np-render-v1',
+        markdown: 'PRIVATE_REMOTE_BODY', title: 'synthetic', excerpt: '', html: '<script>private</script>',
+        formulas: [], media: [], terms: selectedTerms };
+      values.work.authority = { state, writer_epoch: state === 'active' ? 2 : 3, revision: 1 };
+      values.work.work = { schema: 'np-work-version-v1', site: original.site, actor: 23, post: 41,
+        operation_id: 'synthetic-read-only', writer_epoch: 2, revision: 1, native: values.work.current.snapshot,
+        base: values.work.current.fingerprint, content, content_digest: values.fingerprint(content) };
+      values.work.comparison = 'matches';
+      if (corrupt) values.work.work.content_digest = 'np-content-v2:sha256:' + 'f'.repeat(64);
+    });
+    await fixture.reader.probe();
+    await fixture.reader.checkPostChanges(41);
+    const checked = await fixture.reader.getWork(41);
+    assert.equal(checked.workState, state);
+    assert.equal(checked.workComparison, 'matches');
+    assert.doesNotMatch(JSON.stringify(checked), /PRIVATE_REMOTE_BODY|script|operation_id/);
+    for (const invalid of invalidTerms) {
+      selectedTerms = invalid;
+      await fixture.reader.checkPostChanges(41);
+      await assert.rejects(fixture.reader.getWork(41), error => error.code === 'INVALID_RESPONSE');
+    }
+    selectedTerms = terms;
+    corrupt = true;
+    await fixture.reader.checkPostChanges(41);
+    await assert.rejects(fixture.reader.getWork(41), error => error.code === 'INVALID_RESPONSE');
+    assert.equal(fixture.requests.filter(request => request.route.endsWith('/changes')).length, invalidTerms.length + 2);
+    assert.equal(fixture.requests.filter(request => request.route.endsWith('/work')).length, invalidTerms.length + 2);
+    assert.equal(fixture.requests.every(request => request.method === 'GET'), true);
+  }
+});
+
+test('paired selected reader refuses absent capabilities versions permission and object failures', async context => {
+  const denied = await articleReaderFixture(context, () => {}, () => {}, { edit_posts: false });
+  await assert.rejects(denied.reader.probe(), error => error.code === 'MISSING_CAPABILITY');
+  for (const alter of [
+    discovery => { discovery.features.check_post_changes = false; },
+    discovery => { discovery.versions.work_state = 'unsupported'; },
+    discovery => { discovery.actor++; },
+  ]) {
+    const fixture = await articleReaderFixture(context, () => {}, alter);
+    await assert.rejects(fixture.reader.probe(), error =>
+      ['PAIRED_PROTOCOL_UNSUPPORTED', 'INVALID_RESPONSE'].includes(error.code));
+    assert.equal(fixture.requests.some(request => /\/posts/u.test(request.route)), false);
+  }
+  for (const status of [401, 403, 404, 422]) {
+    const fixture = await articleReaderFixture(context, () => {}, () => {}, undefined, () => {}, status);
+    await fixture.reader.probe();
+    await assert.rejects(fixture.reader.checkPostChanges(41), error => error.status === status);
+    assert.equal(fixture.requests.some(request => request.route.endsWith('/work')), false);
+  }
+});
 
 before(() => {
   const scratch = process.env.WORDPRESS_TEST_SCRATCH || process.env.TMPDIR || require('node:os').tmpdir();
