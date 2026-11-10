@@ -1,6 +1,8 @@
 # Contributing
 
-This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. The published 0.2.0 release remains the one-way Obsidian plugin. Development currently adds only authenticated WordPress capability discovery, article listing and reading; shared draft writes and publishing are not implemented. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
+This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. The published 0.2.0 release remains the one-way Obsidian plugin. The WordPress development candidate includes shared drafts, controlled writes, an author editing interface, restricted preview, same-post publishing, media and operation recovery.
+
+The desktop development host supports explicit operation recovery and explicit article selection with read-only remote checks. Native window/file protection, real HTTPS recovery, journal recovery in a new application process and the selected-article read path have passed their scoped acceptance. Publication, association, common-baseline and note-writeback paths remain closed; the complete paired workflow is unfinished. See [docs/protocol.md](docs/protocol.md) for implemented behavior and limits. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
 
 ## Ground rules
 
@@ -33,11 +35,15 @@ The notice file records the locked direct JavaScript dependencies and the comple
 
 ## Pull requests
 
-1. Branch from `main`; keep one slice per branch.
+1. Use the latest accepted `main` as the baseline for a task branch. Keep one independently reviewable and recoverable delivery per branch; internal implementation steps and ordinary fix rounds do not each need a new branch or PR.
 2. Reproduce a real defect before fixing it, then add a test that fails without the fix.
 3. Fill in `.github/PULL_REQUEST_TEMPLATE.md`. Name the verification layer you actually ran and the layers you did not.
-4. Open a draft pull request for anything still awaiting native Obsidian, real WordPress HTTP, hosted or author acceptance.
+4. Keep a pull request in draft while acceptance required for that delivery is pending. Name any native Obsidian, real WordPress HTTP, hosted or author checks that are required or inapplicable.
 5. `package (ubuntu-24.04)` and `package (windows-2022)` must pass; `main` requires them and accepts no force push.
+
+Use an issue for a delivery with explicit completion conditions, and reuse it for implementation, fixes and the acceptance needed for that delivery. Track a different result separately rather than continually expanding the original conditions. A parent issue, when needed, holds a short dependency checklist rather than per-round execution logs. Private workspace maintenance does not require a public issue or PR.
+
+Review follows risk: ordinary changes need focused checks and the maintainer's diff/evidence review; complex persistence, concurrency, security or cross-component contracts may need independent review. Recheck only the affected part after fixes. Moving an already reviewed candidate into a PR does not require the same review again. After merging, inspect the exact branch tip, merged PR and any active worktree before removing the task branch.
 
 ## Verification layers
 
