@@ -15,7 +15,6 @@ function validCssPath(value) {
 
 function safeCustomCss(value) {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > MAX_CSS_BYTES) return null;
-  // Deliberately conservative: escapes and resource functions are unsupported.
   // Removing comments for inspection also catches token obfuscation.
   const plain = value.replace(/\/\*[\s\S]*?\*\//g, '');
   if (/[<\\\u0000]/u.test(value) || /@\s*import\b|\b(?:url|(?:-webkit-)?image-set)\s*\(/i.test(plain)) return null;
