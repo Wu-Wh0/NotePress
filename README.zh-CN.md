@@ -124,45 +124,25 @@ WordPress 原生 REST 不提供原子事务或比较后写入保证。远端修�
 
 桌面开发候选新增 **选择文章并检查**：打开原生“文章检查”面板，明确点击“读取文章列表”，选中一篇文章后再点击“检查所选文章”。打开面板和选行不联网；检查只读取该文章的公开快照与受控工作稿状态，不导入、保存、发布、下载媒体或写入笔记／journal。**检查当前笔记关联文章** 当前准确提示尚无配对关联，并提供同一选择面板；临时选择不建立关联或共同基线。
 
-结果是两次分开读取的观察，不是原子快照或写入资格。没有本地共同基线时，只提示需要首次接入，不能判定本地／远端单变或冲突。独立测试站的真实 WordPress HTTPS 与原生界面已验收加载一页元数据、明确选择合成文章、读取 changes 和保留工作稿，以及关闭重开不追加请求。权限拒绝、额外分页场景和在途失效由本地测试覆盖，本次运行不代表这些额外原生场景或完整同步流程通过。
+结果是两次分开读取的观察，不是原子快照或写入资格。没有本地共同基线时，只提示需要首次接入，不能判定本地／远端单变或冲突。完整同步、配对笔记导入与本地写回仍未完成。
 
 产品方向是在 WordPress 与桌面 Obsidian 各安装一个 NotePress 插件，同一仓库维护，分别生成安装包。目标是通过明确交接工作稿、冲突检测和作者发布维护同一文章 ID；普通作者不需要其他社区插件、自定义主题、CLI/SSH、Composer、Node/Astro、Python、WSL 或额外常驻桥接。
 
-`wordpress/notepress/` 提供 [docs/protocol.md](docs/protocol.md) 描述的受控开发候选，包含文章读取、共享工作稿与发布服务、后台作者操作、媒体及准确结果恢复。Obsidian 开发宿主提供本地预览与显式配对原操作恢复，不清除已确认记录或推进共同基线。隔离原生验收已覆盖多窗口锁与文件保护、真实 WordPress HTTPS 恢复与重复读取，以及新应用进程从保留的 confirmed journal 恢复；不代表首次发布、用户检查点完成语义或密钥跨重启持久化通过。旧发布与关联写入路径关闭，导入、交接、安全本地写回及完整配对流程尚未完成。开发版 WordPress ZIP 不代表完整配对发行；缺少或不兼容服务端时，不能静默退回旧正文覆盖。
+WordPress 候选提供受控工作稿、预览、发布和准确原操作恢复；桌面宿主提供本地预览与显式配对原操作恢复，旧发布与关联写入入口保持关闭。缺少或不兼容配对服务端时，不能静默退回旧正文覆盖。实际模块与数据边界见[架构](docs/architecture.md)，已实现契约见[协议](docs/protocol.md)。
 
-运行 `npm run build:wordpress` 生成 `dist/notepress-wordpress.zip`，仅用于隔离测试站。[插件说明](wordpress/notepress/readme.txt)记录实测环境与安装边界。
-
-现有 Obsidian 插件在各操作系统中分别安装锁定依赖，再测试和构建：
-
-```bash
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
-npm run build
-```
-
-该安装 ZIP 只含三个插件安装文件；KaTeX 字体嵌入 bundle，Obsidian API 和 Node 内置模块由宿主提供。这些检查本身不代表配对产品通过。
-
-测试需要支持 `node:test` 的 Node.js、Git，以及供本地 TLS 夹具使用的 OpenSSL。`OPENSSL_BIN` 可指定 OpenSSL，`WORDPRESS_TEST_SCRATCH` 可指定网络夹具目录；其他临时夹具使用 `TMPDIR` 或平台临时目录。不要提交依赖、证书、数据库、凭据、生成安装包或私有验收资料。
+开发命令、依赖锁定及按改动选择验证的规则统一维护在 [CONTRIBUTING](CONTRIBUTING.md)；WordPress 独立安装包和受保护集成检查见[开发说明](wordpress/README.md)。
 
 ## Draft 发布流程
 
-发布标签使用 `0.2.0` 这样的裸数字语义版本，不带 `v`。标签必须与 package、lock、manifest 版本一致，且对应提交可从 `main` 到达。保留已有 0.1.0，不复用标签覆盖版本。
-
-现有 Obsidian 工作流只准备 GitHub Draft，拒绝覆盖已有发布。它会下载并逐字节核对三个安装文件、`notepress.zip` 和 `SHA256SUMS.txt`，尚未发行 WordPress 包，由维护者审核后单独发布。配对发行前须扩展为两端安装包及其验证，补齐许可声明与对应源码。具体清单见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-依赖升级需同步 `build.mjs` 中 `EXPECTED.markdownIt`、`EXPECTED.katex`、`EXPECTED.esbuild` 与 package/lock 的批准版本，不能削弱锁定检查。插件版本变更还需同步 `EXPECTED.packageVersion`、package、lock 的两处版本、manifest 和 `versions.json`。
+现有工作流只准备已核验的 Obsidian GitHub Draft，由维护者单独发布，尚不发行完整配对包。版本、标签与发布检查统一见 [CONTRIBUTING](CONTRIBUTING.md#commits-and-releases)。
 
 ## 模块与验证
 
-- `wordpress-client.js`：原生 HTTPS REST、有界响应和写入结果分类。
-- `article.js`：无文件系统或网络访问的安全解析与渲染。
-- `publisher.js`、`journal-store.js`：固定发布意图、持久日志、冷恢复、已知 ID 核对和冲突检查。
-- `host-controller.js`、`main.js`：当前编辑源及图片选择、事件失效、本地预览、原生设置和明确动作按钮。
-- `build.mjs` 与 GitHub Actions：确定性打包、Windows/Ubuntu 测试构建，以及只生成 Draft 的发布流程。
+- [架构](docs/architecture.md)：双端入口、依赖关系与数据归属。
+- [协议](docs/protocol.md)：已实现接口和一致性边界。
+- [贡献指南](CONTRIBUTING.md)：开发命令、必要验证及 PR／发布流程。
 
-协作与验证层次见 [CONTRIBUTING.md](CONTRIBUTING.md)；安全问题按 [SECURITY.md](SECURITY.md) 私下报告，不放进公开 issue。
-
-自动化测试覆盖合成 TLS、真实磁盘持久化及使用合成远端响应的完整模块组合，不代替原生 GUI、真实 WordPress HTTP、站点主题或作者确认的验收。
+本地测试、原生界面和真实 WordPress HTTPS 分层报告；安全问题按 [SECURITY](SECURITY.md) 私下报告。
 
 ## 许可证
 

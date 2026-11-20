@@ -16,7 +16,9 @@ __pycache__/
 *.db
 *.log
 
-# Private workspace material belongs outside the source checkout
+# Local work and isolated verification
+/.local/
+/.agents/
 /private/
 /evidence/
 /review/

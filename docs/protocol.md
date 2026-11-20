@@ -5,6 +5,15 @@ paired product. Discovery returns `1-controlled-candidate` and `paired-controlle
 clients must require the capabilities for every intended operation and must never
 fall back to legacy body writes when paired features are unavailable.
 
+## Reading this reference
+
+The [architecture](architecture.md) maps actual modules and data ownership.
+This reference records implemented interfaces and their limits; headings that
+explicitly say “not implemented” are retained design investigations, collapsed
+below for historical context. They are not extra acceptance gates or a roadmap.
+Development commands and verification choices belong in
+[CONTRIBUTING](../CONTRIBUTING.md).
+
 Authentication uses core cookie sessions with a REST nonce, or core application
 passwords over HTTPS. The plugin neither implements authentication nor relaxes
 core transport requirements. Anonymous requests return 401; authenticated users
@@ -352,6 +361,12 @@ native-run claims. Test resources and credentials were restored or removed
 after the run. This does not establish import, common-baseline persistence or
 the complete paired workflow.
 
+<details>
+<summary>Design reference only: unimplemented external reconciliation workflow</summary>
+
+The following section retains the investigated workflow boundary. It does not
+describe an available desktop import or local common-baseline implementation.
+
 ## Selected-article reconciliation contract (external workflow not implemented)
 
 The change check above is an observation, not a reconciliation service. This
@@ -504,6 +519,8 @@ or plugin requests have drained. Implement the accepted consistency contract
 above for late native changes, and verify controlled-write serialization and
 complete media/owner maintenance before enabling external save, adoption,
 preview qualification or publication.
+
+</details>
 
 ## Exact complete-work operation recovery
 
@@ -1208,6 +1225,12 @@ Media protection, ownership writing, adoption and publication remain unavailable
 permissions. It separates real core capability/REST dispatch checks from a
 synthetic admin screen/list-table hook test; neither is HTTP/nonce or GUI acceptance.
 
+<details>
+<summary>Historical investigation only: unimplemented admission and media maintenance</summary>
+
+This stronger model predates the accepted ordinary enable/disable contract.
+It is not an implementation requirement or an additional release gate.
+
 ## Investigated admission and media-maintenance candidate: not implemented
 
 The following records a conditional admission/media approach investigated before
@@ -1431,6 +1454,8 @@ separate implementation/acceptance gates. External writes remain closed until
 the accepted controlled-write and reconciliation requirements are implemented
 and verified. Do not make this investigation's stronger exclusion guarantee a
 product prerequisite or fill its gaps with a generic lock framework.
+
+</details>
 
 ## Internal bound preview qualification
 

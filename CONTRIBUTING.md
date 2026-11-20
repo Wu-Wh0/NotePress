@@ -2,7 +2,7 @@
 
 This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. The published 0.2.0 release remains the one-way Obsidian plugin. The WordPress development candidate includes shared drafts, controlled writes, an author editing interface, restricted preview, same-post publishing, media and operation recovery.
 
-The desktop development host supports explicit operation recovery and explicit article selection with read-only remote checks. Native window/file protection, real HTTPS recovery, journal recovery in a new application process and the selected-article read path have passed their scoped acceptance. Publication, association, common-baseline and note-writeback paths remain closed; the complete paired workflow is unfinished. See [docs/protocol.md](docs/protocol.md) for implemented behavior and limits. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
+The desktop development host supports explicit operation recovery and explicit article selection with read-only remote checks. Publication, association, common-baseline and note-writeback paths remain closed; the complete paired workflow is unfinished. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
 
 ## Ground rules
 
@@ -17,6 +17,7 @@ The desktop development host supports explicit operation recovery and explicit a
 npm ci --ignore-scripts --no-audit --no-fund
 npm test
 npm run build
+npm run build:wordpress
 ```
 
 Install dependencies separately on each operating system. Tests need Git, OpenSSL and a Node.js version with `node:test`. `OPENSSL_BIN` and `WORDPRESS_TEST_SCRATCH` can select the OpenSSL binary and transport fixture storage.
@@ -25,7 +26,37 @@ Install dependencies separately on each operating system. Tests need Git, OpenSS
 
 Dependabot opens monthly pull requests for npm and GitHub Actions, but a dependency bump is not a version bump: update the matching constants in the `EXPECTED` block of `build.mjs` in the same pull request, otherwise the build fails by design.
 
-The commands above cover the existing Obsidian product. WordPress checks and packaging have their own entry points documented with the implemented server slice; an Obsidian build alone does not verify either the server or cross-platform behavior. Do not use a real author's vault, production site or real articles for synthetic testing.
+The commands above run Node tests and build both install packages. They do not run the guarded WordPress-core integration scripts in [wordpress/tests](wordpress/tests); see the [WordPress development guide](wordpress/README.md). An Obsidian build alone does not verify the server or cross-platform behavior. Do not use a real author's vault, production site or real articles for synthetic testing.
+
+## Verification by change
+
+Choose checks for the changed behavior and its risks before implementing. Keep
+acceptance conditions fixed for a delivery; later product goals do not become
+new requirements for an already accepted result.
+
+| Change | Necessary checks |
+| --- | --- |
+| Documentation only | Local links/anchors, accurate source references and `git diff --check`; no product rebuild or native rerun |
+| Localized JS fix | Reproduce the defect, run the affected tests; reuse unchanged integration evidence |
+| Cross-module behavior or packaging | One matching regression/build after the candidate stabilizes; required Linux/Windows CI |
+| Persistence, concurrency, protocol or security | Target the new failure risk, review the contract, then run only the real integration needed to establish it |
+| WordPress runtime behavior | Applicable guarded core integration; actual HTTPS/native UI only when those boundaries changed or remain materially uncertain |
+
+Once matching checks pass, stop. Repeat or broaden only for changed inputs, an
+actual failure or a specific unresolved risk. Do not add a diagnostic framework
+or require every possible native race as a prerequisite for ordinary work.
+Official APIs and their supported limits are the starting point; local probes
+answer a concrete gap rather than replace the documented contract.
+
+The two required `package` jobs keep their names for every PR. A nonempty
+documentation-only merge diff takes a lightweight patch check without dependency
+installation, tests or builds. The allowlist covers the two READMEs,
+CONTRIBUTING, SECURITY, Markdown under `docs/`, and Markdown issue/PR templates.
+Unknown files, unavailable diff information and workflow changes run the full
+path. Packaged notices, WordPress `readme.txt`, dependencies and build inputs
+are product changes. Main pushes and manual runs use the full path when the
+workflow is triggered. This classification does not replace a maintainer's
+documentation review.
 
 ## Licensing and dependencies
 
@@ -33,21 +64,19 @@ NotePress is licensed under `GPL-3.0-or-later`; see [LICENSE](LICENSE). Contribu
 
 The notice file records the locked direct JavaScript dependencies and the complete bundled PHP runtime inventory. The WordPress build verifies its Composer lock and per-file dependency lock and includes CommonMark, WikiTexVC, their source and applicable licenses/notices. Before distributing a new package, check everything actually included and provide access to its corresponding source. The current three-file Obsidian packaging does not yet perform that license packaging.
 
+## Starting work
+
+1. Fetch `origin`, check the worktree and start from the agreed `main` revision or the existing delivery branch. Preserve unfinished changes and identify who owns them.
+2. Agree on the user-visible result, the relevant entry point and how to tell the work is complete. Small fixes can use the task conversation. Features, protocol changes and architecture changes also need a clear data boundary and acceptance examples before implementation.
+3. Use the simplest implementation that satisfies those examples. When handing off work, give the implementation owner the baseline, expected result, edit scope and verification. Keep one writer per checkout. Add an independent review when the risk calls for a separate judgment.
+
+Keep shared usage, architecture and protocol knowledge in their existing documents. Use an existing Issue or PR for shared decisions and verification results. `.local/CURRENT.md` can hold the current owner, decisions and next action when work spans sessions. Shared commands and builds must work without local files.
+
 ## Pull requests
 
-1. Use the latest accepted `main` as the baseline for a task branch. Keep one independently reviewable and recoverable delivery per branch; internal implementation steps and ordinary fix rounds do not each need a new branch or PR.
-2. Reproduce a real defect before fixing it, then add a test that fails without the fix.
-3. Fill in `.github/PULL_REQUEST_TEMPLATE.md`. Name the verification layer you actually ran and the layers you did not.
-4. Keep a pull request in draft while acceptance required for that delivery is pending. Name any native Obsidian, real WordPress HTTP, hosted or author checks that are required or inapplicable.
-5. `package (ubuntu-24.04)` and `package (windows-2022)` must pass; `main` requires them and accepts no force push.
-
-Use an issue for a delivery with explicit completion conditions, and reuse it for implementation, fixes and the acceptance needed for that delivery. Track a different result separately rather than continually expanding the original conditions. A parent issue, when needed, holds a short dependency checklist rather than per-round execution logs. Private workspace maintenance does not require a public issue or PR.
-
-Review follows risk: ordinary changes need focused checks and the maintainer's diff/evidence review; complex persistence, concurrency, security or cross-component contracts may need independent review. Recheck only the affected part after fixes. Moving an already reviewed candidate into a PR does not require the same review again. After merging, inspect the exact branch tip, merged PR and any active worktree before removing the task branch.
-
-## Verification layers
-
-Local checks, synthetic TLS, real WordPress HTTP, the native Obsidian host, an author click, a hosted site and the production theme are separate layers. Report them separately; never present one as evidence for another.
+- Use one branch and PR per independently reviewable delivery. Reproduce a reported defect and add regression coverage when existing tests would miss it.
+- Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) to record the result, checks and material gaps. Keep the PR in draft while required acceptance is pending. Reuse checks that still apply to the candidate.
+- Both `package (ubuntu-24.04)` and `package (windows-2022)` must pass before merging. Verify the merged result before retiring a task branch or worktree.
 
 ## Commits and releases
 

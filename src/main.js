@@ -171,7 +171,6 @@ function localKatexCss() {
     const assets = require('./preview-assets');
     return typeof assets.katexCss === 'string' ? assets.katexCss : '';
   } catch {
-    // The generated offline CSS module is integrated by the asset build step.
     return '';
   }
 }

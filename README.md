@@ -8,7 +8,7 @@ The published **0.2.0** release is a desktop Obsidian plugin that uses WordPress
 
 > Use [published releases](https://github.com/Wu-Wh0/NotePress/releases) for installable packages. The repository is currently private; source and release downloads require an authorized GitHub account. NotePress 0.2.0 uses the new `notepress` ID. If you have version 0.1.0 (`wordpress-publisher`), read the migration section before installing it.
 
-Development is moving toward paired WordPress and Obsidian plugins sharing a Markdown working draft. The WordPress development candidate includes shared draft storage, controlled APIs, an author editing interface, restricted preview, same-post publishing, media and operation recovery. The desktop development host now includes explicit paired operation recovery and retains confirmed journal records; its publication and association writes remain disabled. Import/writeback and the complete paired workflow remain unfinished. Implemented behavior and limits are defined in [the protocol](docs/protocol.md). The instructions below describe the published 0.2.0 Obsidian release; see [Development](#development) for the new direction.
+The installation instructions describe the published 0.2.0 Obsidian plugin. See [Development](#development) for the paired WordPress and Obsidian plugins in progress.
 
 [Installation](#installation) · [First publish](#first-publish) · [Upgrading from 0.1.0](#upgrading-from-010) · [Supported content](#supported-content) · [Development](#development)
 
@@ -124,43 +124,31 @@ WordPress native REST has no atomic transaction or compare-and-swap guarantee. A
 
 The desktop development candidate also provides **Select article and check**. Open the native Article check dialog, explicitly load one page of article metadata, select a post, then click **Check selected article**. Opening the dialog or selecting a row does not connect. It reads only the selected post's public snapshot and controlled work state; it does not import, save, publish, download media or write a note or journal. **Check current note article association** currently reports that no paired association exists and offers the same selection dialog. Temporary selection creates neither an association nor a common baseline.
 
-Results are observations from two separate reads, not an atomic snapshot or writing permission. The candidate reports that first alignment is required; it cannot classify local versus remote changes without a local common baseline. Isolated real WordPress HTTPS and native UI acceptance now cover loading a metadata page, explicitly selecting a synthetic post, reading its changes and retained work, and reopening the dialog without additional requests. Permission failures, extra pagination cases and in-flight invalidation have local test coverage; this run does not establish those additional native scenarios or a complete synchronization workflow.
+Results are observations from two separate reads, not an atomic snapshot or writing permission. The candidate reports that first alignment is required; it cannot classify local versus remote changes without a local common baseline. Complete synchronization, paired note import and local writeback remain unfinished.
 
 The product direction is one NotePress plugin on WordPress and one on desktop Obsidian, maintained in this repository and distributed as separate install packages. The intended workflow uses explicit draft handoff, conflict detection and author publishing while preserving the same post ID. Ordinary authors will not need another community plugin, a custom theme, CLI/SSH, Composer, Node/Astro, Python, WSL or a persistent bridge.
 
-The WordPress source in `wordpress/notepress/` provides the controlled development candidate described in [docs/protocol.md](docs/protocol.md), including article reads, shared draft and publication services, author controls, media and exact operation recovery. The Obsidian development host provides local preview and explicit paired operation recovery, without clearing confirmed records or advancing a shared baseline. Isolated native checks cover multiple-window lock/file protection, real WordPress HTTPS recovery and repeated reads, and recovery from a retained confirmed journal in a new application process. Its old publication and association write paths are disabled; import, handoff, safe local writeback and the complete paired workflow remain unfinished. These checks do not establish new publication, user checkpoint completion or secret persistence across application restarts. A development WordPress ZIP is not a complete paired release, and missing or incompatible server support must never trigger a silent fallback to old body overwrites.
+The WordPress candidate provides controlled work, preview, publication and exact operation recovery. The desktop host provides local preview and explicit paired operation recovery while its old publication and association write paths remain closed. Missing or incompatible paired support must never trigger a silent fallback to old body overwrites. See the [architecture](docs/architecture.md) for actual module and data boundaries and the [protocol](docs/protocol.md) for implemented contracts.
 
-Build the WordPress candidate with `npm run build:wordpress`; `dist/notepress-wordpress.zip` is for an isolated test site only. Its [plugin readme](wordpress/notepress/readme.txt) records the tested environment and installation boundary.
-
-The PHP Markdown/MathML renderer validates the bounded content subset for the
-controlled writing and preview services. Its dependencies, source hashes
-and licenses are bundled in the WordPress ZIP. See the
-[rendering contract](docs/protocol.md#internal-authoritative-rendering-candidate)
-for syntax, budgets, canonical media references and verification limits.
-
-For the existing Obsidian plugin, install locked dependencies separately on each operating system with `npm ci --ignore-scripts --no-audit --no-fund`, then run `npm test` and `npm run build`. Its deterministic install ZIP contains only the three installation files. KaTeX fonts are embedded in the bundle; Obsidian and Node built-ins remain host-provided. These checks alone do not verify the paired product.
-
-Tests require Node.js with `node:test`, Git for checkout-attribute verification and OpenSSL for loopback TLS fixtures. `OPENSSL_BIN` can select OpenSSL; `WORDPRESS_TEST_SCRATCH` can select transport fixture storage; other disposable fixtures use `TMPDIR` or the platform temporary directory. Do not commit dependencies, certificates, databases, credentials, generated install files or private runtime evidence.
+Development commands, dependency pins and verification by change are maintained
+in [CONTRIBUTING](CONTRIBUTING.md). The [WordPress guide](wordpress/README.md)
+describes its independent install package and guarded integration checks.
 
 ## Draft release workflow
 
-Future release tags use bare numeric semantic versions such as `0.2.0`—no `v` prefix. The workflow requires the tag to match `package.json`, both version fields in `package-lock.json`, and `manifest.json`, and refuses tags whose commit is not reachable from `main`. The existing `0.1.0` release is retained; reusing that tag fails closed whether its release is a draft or already published.
-
-The existing Obsidian workflow prepares a GitHub Draft only and refuses to overwrite an existing release. It verifies the three installation files, `notepress.zip`, and `SHA256SUMS.txt` by download and byte comparison. It does not yet release the WordPress package. A maintainer reviews and publishes the Draft separately. A paired release must first extend packaging and verification to both plugins, including license notices and corresponding source. See [CONTRIBUTING.md](CONTRIBUTING.md) for the release checklist.
-
-Dependabot dependency PRs must keep `build.mjs`'s exact `EXPECTED.markdownIt`, `EXPECTED.katex` and `EXPECTED.esbuild` pins synchronized with the approved exact versions in `package.json` and `package-lock.json`; do not weaken the build's pin checks. When changing the plugin version, also synchronize `EXPECTED.packageVersion`, `package.json`, both package-lock version fields, `manifest.json` and `versions.json` before release.
+The release workflow prepares a verified Obsidian GitHub Draft, which a
+maintainer publishes separately. It does not distribute a paired WordPress
+release. Version/tag requirements and the release checklist live in
+[CONTRIBUTING](CONTRIBUTING.md#commits-and-releases).
 
 ## Modules and evidence
 
-- `wordpress-client.js`: verified HTTPS, native REST, bounded responses and dispatched/indeterminate write errors.
-- `article.js`: safe parsing/rendering without filesystem or network access.
-- `publisher.js` and `journal-store.js`: frozen intent, durable write-ahead records, cold recovery, exact known-ID readback and conflict checks.
-- `host-controller.js` and `main.js`: current editor and image selection, event invalidation, local preview, native settings and explicit action buttons.
-- `build.mjs`: confined deterministic packaging; `.github/workflows/native-wordpress.yml`: portable tests and build on Ubuntu and Windows; `.github/workflows/release.yml`: validates a numeric version tag and prepares a verified GitHub Draft only (manual publication remains separate).
+- [Architecture](docs/architecture.md): both plugin entries, dependencies and data ownership.
+- [Protocol](docs/protocol.md): implemented interfaces and consistency limits.
+- [Contributing](CONTRIBUTING.md): commands, risk-based checks and PR/release workflow.
 
-Contributions, verification layers and the pull request checklist are in [CONTRIBUTING.md](CONTRIBUTING.md); vulnerability reports go through [SECURITY.md](SECURITY.md) instead of public issues.
-
-Automated evidence covers synthetic TLS, real disk persistence and an assembled controller/renderer/publisher/store with synthetic remote responses. It does not replace native GUI acceptance, real WordPress HTTP integration, hosted checks or author approval.
+Local tests, native UI and actual WordPress HTTPS are separate evidence layers.
+Report security issues using [SECURITY](SECURITY.md), not public issues.
 
 ## License
 
