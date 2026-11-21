@@ -1,7 +1,7 @@
 === NotePress ===
 Requires at least: 7.1.4
 Requires PHP: 8.3
-Stable tag: 0.3.0
+Stable tag: 0.3.1
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -26,7 +26,6 @@ Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload 
 Activate NotePress. Activation creates empty internal InnoDB operation and paired-work tables;
 no existing article is adopted or changed.
 Activation also initializes or rotates a private nonautoload preview signing key.
-Use only a separate test site until the paired product is accepted.
 
 Internal preview qualifications bind filtered HTML, formulas, verified image URLs,
 the selected accepted work version and current native state to a short-lived

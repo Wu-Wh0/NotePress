@@ -155,17 +155,28 @@
   border: 1px solid var(--background-modifier-border);
   padding: 0.4rem 0.65rem;
 }
-.notepress-article {
+.notepress-article,
+.notepress-article-body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
+.notepress-article {
+  overscroll-behavior: contain;
+}
+
 .notepress-article > :is(h2, h3, p, details),
+.notepress-article-body > :is(h3, p, details),
 .notepress-article-list > p {
   margin: 0;
+}
+
+.notepress-article :is(h2, h3) {
+  text-wrap: balance;
 }
 
 .notepress-article h3 {
@@ -216,10 +227,15 @@
   padding-block: 5px;
   white-space: normal;
   overflow-wrap: anywhere;
+  touch-action: manipulation;
 }
 
-.notepress-article > button {
+.notepress-article-body > button {
   align-self: flex-start;
+}
+
+.notepress-article-target[open] > :not(summary) {
+  margin-top: 8px;
 }
 
 .notepress-article-results button {
@@ -250,6 +266,7 @@
 
 .notepress-author-preview {
   display: block;
+  box-sizing: border-box;
   width: 100%;
   min-height: 20rem;
   height: clamp(20rem, 52dvh, 36rem);

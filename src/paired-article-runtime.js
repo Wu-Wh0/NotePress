@@ -74,7 +74,6 @@ function createPairedArticleRuntime({
 
   async function run(action, argument) {
     if (active) return { status: 'busy' };
-    if (action === 'load-binding' && !ownerAvailable()) return { status: 'unavailable' };
     const refuse = status => { state = { ...state, status, result: null }; return { status }; };
     if (!ownerAvailable()) return refuse('unavailable');
     const settings = { ...getSettings() };
@@ -84,6 +83,7 @@ function createPairedArticleRuntime({
     const local = action === 'prepare' || action === 'load-binding';
     const importing = action === 'prepare' || action === 'confirm' || action === 'load-binding' || authorAction;
     if (!local && (!settings.siteUrl || !settings.username || !settings.secretRef)) {
+      if (authorAction) { author = { status: 'settings-missing' }; return { status: author.status }; }
       if (importing) { importStatus = 'settings-missing'; return { status: importStatus }; }
       return refuse('settings-missing');
     }
@@ -100,7 +100,7 @@ function createPairedArticleRuntime({
       return refuse('selection-required');
     }
     const token = generation;
-    const operation = { controller: new AbortController() };
+    const operation = { action, controller: new AbortController() };
     const current = () => token === generation && ownerAvailable() &&
       !operation.controller.signal.aborted && key === settingsKey(getSettings()) &&
       sameContext(originContext, context());
@@ -117,7 +117,12 @@ function createPairedArticleRuntime({
       clearImport();
       state = { ...state, status: 'loading', result: null };
     }
-    if (action === 'list') { items = []; selected = null; listContext = null; }
+    if (action === 'list') {
+      items = [];
+      selected = null;
+      listContext = null;
+      binding = null;
+    }
     const report = status => { importStatus = status; return { status }; };
     const store = async () => {
       const value = await getStore?.();
@@ -141,6 +146,8 @@ function createPairedArticleRuntime({
 
     try {
       if (action === 'load-binding') {
+        binding = null;
+        clearImport();
         if (!originContext.path || !getStore || !ownerAvailable()) return { status: 'unassociated' };
         const record = (await (await store()).list()).find(entry => entry.notePath === originContext.path);
         requireCurrent();
@@ -155,10 +162,12 @@ function createPairedArticleRuntime({
       const secret = await getSecret(settings.secretRef);
       requireCurrent();
       if (typeof secret !== 'string' || !secret) {
+        if (authorAction) { author = { status: 'secret-missing' }; return { status: author.status }; }
         return importing ? report('secret-missing') : (state = { ...state, status: 'secret-missing' });
       }
       if (trust && (trust.siteUrl !== settings.siteUrl ||
           !(typeof trust.certificate === 'string' || Buffer.isBuffer(trust.certificate)))) {
+        if (authorAction) { author = { status: 'unavailable' }; return { status: author.status }; }
         return importing ? report('unavailable') : (state = { ...state, status: 'unavailable' });
       }
       const options = { siteUrl: settings.siteUrl, username: settings.username, secret,
@@ -175,11 +184,24 @@ function createPairedArticleRuntime({
         requireCurrent();
         if (!journal) throw importError('IMPORT_STORAGE');
         const association = await store();
-        const outcome = await runAuthorAction({ action, previous: author, binding, client: writer, notes,
-          association, journal, requireCurrent, origin: new URL(settings.siteUrl).origin });
+        const dependencies = { client: writer, notes, association, journal, requireCurrent,
+          origin: new URL(settings.siteUrl).origin };
+        const outcome = await runAuthorAction({ ...dependencies, action, previous: author, binding });
         requireCurrent();
         author = outcome.state;
         binding = Object.freeze(outcome.binding);
+        if (action === 'author-save' && author.status === 'saved') {
+          const saved = author;
+          try {
+            const next = await runAuthorAction({ ...dependencies, action: 'author-preview', previous: saved, binding });
+            requireCurrent();
+            author = next.state.status === 'preview' ? { ...next.state, handbackVerified: true } :
+              { ...saved, previewFailed: true };
+          } catch {
+            requireCurrent();
+            author = { ...saved, previewFailed: true };
+          }
+        }
         return { status: author.status };
       }
       const client = createClient(options);
@@ -369,11 +391,13 @@ function createPairedArticleRuntime({
       return run('list', page);
     },
     select(item) {
-      if (!ownerAvailable() || !items.includes(item) || !listContext ||
+      if ((active && active.action !== 'check') || !ownerAvailable() || !items.includes(item) || !listContext ||
           listContext.key !== settingsKey(getSettings()) || !sameContext(listContext.context, context())) return false;
       generation += 1;
       active?.controller.abort();
+      active = null;
       clearImport();
+      if (binding?.post !== item.id) binding = null;
       selected = item;
       state = { ...state, result: null, status: 'selected' };
       return true;
