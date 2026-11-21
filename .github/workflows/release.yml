@@ -1,4 +1,4 @@
-name: Prepare NotePress Draft install package
+name: Prepare NotePress paired Draft packages
 
 on:
   push:
@@ -88,10 +88,12 @@ jobs:
           TMPDIR: ${{ runner.temp }}
         run: npm test
 
-      - name: Build install package
+      - name: Build both install packages
         env:
           TMPDIR: ${{ runner.temp }}
-        run: npm run build
+        run: |
+          npm run build
+          npm run build:wordpress
 
       - name: Validate ZIP and stage checksummed assets
         env:
@@ -104,7 +106,7 @@ jobs:
           test -s "${package_dir}/manifest.json"
           test -s "${package_dir}/styles.css"
           test -s "$archive"
-          expected_entries="$(printf '%s\n' main.js manifest.json styles.css | LC_ALL=C sort)"
+          expected_entries="$(printf '%s\n' main.js manifest.json styles.css LICENSE THIRD_PARTY_NOTICES.md | LC_ALL=C sort)"
           actual_entries="$(unzip -Z1 "$archive" | LC_ALL=C sort)"
           if [[ "$actual_entries" != "$expected_entries" ]]; then
             printf 'Unexpected ZIP members:\n%s\n' "$actual_entries" >&2
@@ -115,14 +117,16 @@ jobs:
           asset_dir="$(mktemp -d "${RUNNER_TEMP}/release-assets.XXXXXX")"
           trap 'rm -rf "$verify_dir"' EXIT
           unzip -q "$archive" -d "$verify_dir"
-          for name in main.js manifest.json styles.css; do
+          for name in main.js manifest.json styles.css LICENSE THIRD_PARTY_NOTICES.md; do
             cmp -- "${package_dir}/${name}" "${verify_dir}/${name}"
             cp -- "${package_dir}/${name}" "${asset_dir}/${name}"
           done
           cp -- "$archive" "${asset_dir}/notepress.zip"
+          unzip -tq dist/notepress-wordpress.zip
+          cp -- dist/notepress-wordpress.zip "${asset_dir}/notepress-wordpress.zip"
           (
             cd "$asset_dir"
-            sha256sum main.js manifest.json styles.css notepress.zip > SHA256SUMS.txt
+            sha256sum main.js manifest.json styles.css LICENSE THIRD_PARTY_NOTICES.md notepress.zip notepress-wordpress.zip > SHA256SUMS.txt
             sha256sum --check SHA256SUMS.txt
           )
           printf 'RELEASE_ASSET_DIR=%s\n' "$asset_dir" >> "$GITHUB_ENV"
@@ -137,7 +141,7 @@ jobs:
           RUNNER_TEMP: ${{ runner.temp }}
         run: |
           set -euo pipefail
-          expected_assets=(main.js manifest.json styles.css notepress.zip SHA256SUMS.txt)
+          expected_assets=(main.js manifest.json styles.css LICENSE THIRD_PARTY_NOTICES.md notepress.zip notepress-wordpress.zip SHA256SUMS.txt)
           expected_names="$(printf '%s\n' "${expected_assets[@]}" | LC_ALL=C sort)"
           release_list="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].tag_name')"
           if printf '%s\n' "$release_list" | grep -Fqx -- "$RELEASE_TAG"; then
@@ -156,10 +160,12 @@ jobs:
           notes="$(mktemp "${RUNNER_TEMP}/release-notes.XXXXXX")"
           download_dir="$(mktemp -d "${RUNNER_TEMP}/release-readback.XXXXXX")"
           trap 'rm -f "$notes"; rm -rf "$download_dir" "$RELEASE_ASSET_DIR"' EXIT
-          printf '%s\n' "Desktop Obsidian publishing through the WordPress native HTTPS REST API." "" "Install main.js, manifest.json and styles.css in <vault>/.obsidian/plugins/notepress/, or extract notepress.zip there." "" "This automation prepares a Draft only. Review the files and checksums, then publish manually after approval." "See README.md for supported behavior and limits." > "$notes"
+          printf '%s\n' "Paired NotePress plugins for desktop Obsidian and WordPress." "" "Extract notepress.zip into <vault>/.obsidian/plugins/notepress/ and install notepress-wordpress.zip through the WordPress Plugins screen." "" "This automation prepares a Draft only. Review the files and checksums, then publish manually after approval." "See README.md for supported behavior and limits." > "$notes"
 
           gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --target "$release_target_commitish" --draft --title "NotePress ${RELEASE_TAG}" --notes-file "$notes"
-          gh release upload "$RELEASE_TAG" "${RELEASE_ASSET_DIR}/main.js" "${RELEASE_ASSET_DIR}/manifest.json" "${RELEASE_ASSET_DIR}/styles.css" "${RELEASE_ASSET_DIR}/notepress.zip" "${RELEASE_ASSET_DIR}/SHA256SUMS.txt" --repo "$GITHUB_REPOSITORY"
+          asset_paths=()
+          for asset in "${expected_assets[@]}"; do asset_paths+=("${RELEASE_ASSET_DIR}/${asset}"); done
+          gh release upload "$RELEASE_TAG" "${asset_paths[@]}" --repo "$GITHUB_REPOSITORY"
 
           release_rows="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | [.id, .tag_name] | @tsv')"
           release_ids=()
@@ -197,7 +203,7 @@ jobs:
                 exit 1
               fi
               case "$asset_name" in
-                main.js|manifest.json|styles.css|notepress.zip|SHA256SUMS.txt) ;;
+                main.js|manifest.json|styles.css|LICENSE|THIRD_PARTY_NOTICES.md|notepress.zip|notepress-wordpress.zip|SHA256SUMS.txt) ;;
                 *)
                   echo "::error::${phase} release readback included unexpected asset ${asset_name}."
                   exit 1
@@ -212,7 +218,7 @@ jobs:
             done <<< "$actual_assets"
             actual_names="$(printf '%s\n' "$actual_assets" | cut -f2)"
             if [[ "$actual_tag" != "$RELEASE_TAG" || "$actual_draft" != "true" || "$actual_target" != "$release_target_commitish" || "$actual_names" != "$expected_names" ]]; then
-              echo "::error::${phase} release readback did not match the exact tag, Draft state, target_commitish, and five expected assets."
+              echo "::error::${phase} release readback did not match the exact tag, Draft state, target_commitish, and expected assets."
               printf 'tag=%s draft=%s target_commitish=%s assets:\n%s\n' "$actual_tag" "$actual_draft" "$actual_target" "$actual_names" >&2
               exit 1
             fi
@@ -239,4 +245,4 @@ jobs:
             printf -- '- Tag: `%s` (tagged commit `%s`, reachable from `main`)\n' "$RELEASE_TAG" "$RELEASE_COMMIT"
             printf '%s\n' '- State: Draft only; this workflow did not publish it.' '- Assets uploaded and downloaded byte-for-byte; ZIP contents and SHA256SUMS.txt verified.' '- Final publication requires a maintainer to review and publish manually.'
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "Draft ${RELEASE_TAG} prepared and all five assets verified; not published."
+          echo "Draft ${RELEASE_TAG} prepared and all assets verified; not published."

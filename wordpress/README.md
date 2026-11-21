@@ -5,15 +5,15 @@ development candidate. It implements read routes, shared work storage,
 controlled writes, author editing, restricted preview, media, same-post
 publication and exact operation-result recovery. It needs no companion theme or
 extra plugin. This does not turn the released Obsidian 0.2.0 client into a paired
-client or make the complete desktop handoff workflow available.
+client. Use the matching desktop candidate for the complete handoff workflow.
 
 From the repository root, run `npm run build:wordpress` to produce
 `dist/notepress-wordpress.zip`. The ZIP contains one `notepress/` directory with
 the product files, locked renderer dependencies, corresponding source, readme
 and required licenses. Node is a developer build tool;
 authors upload the ZIP using WordPress's native plugin installer.
-The existing Obsidian build and release workflow remain separate; this candidate
-has not been added to release assets. The package version remains unchanged.
+The paired release workflow includes this ZIP alongside the desktop Obsidian
+ZIP. The published `0.2.0` release still contains only the Obsidian plugin.
 
 The plugin header declares WordPress 7.1.4 / PHP 8.3; the actual verification baseline
 is WordPress 7.1.4 / PHP 8.3.36. Other versions are unverified.

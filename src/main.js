@@ -157,8 +157,11 @@ function articleWithoutLinks(html) {
     .replace(/<\/a\s*>/gi, '</span>');
 }
 
-function buildFrameDocument(html, katexCss = '', localImages = new Map(), customCss = '') {
-  const styles = `${BASE_CSS}\n${offlineCss(katexCss)}\n${safeCustomCss(customCss) || ''}`;
+function buildFrameDocument(html, katexCss = '', localImages = new Map(), customCss = '', light = false) {
+  const palette = light
+    ? ':root{color-scheme:light;--background-primary:#fff;--text-normal:#222;--text-accent:#5940a4}'
+    : ':root{color-scheme:dark}';
+  const styles = `${BASE_CSS}\n${palette}\n${offlineCss(katexCss)}\n${safeCustomCss(customCss) || ''}`;
   // Renderer output contains quoted raster-image src attributes. Blob URLs
   // belong to the parent origin and cannot load in an opaque sandbox frame.
   // Only substitute data backed by the controller's already bounded reads.
@@ -198,14 +201,32 @@ class BlogPreviewView extends ItemView {
     const toolbar = root.createDiv({ cls: 'native-wordpress-toolbar' });
     this.infoEl = toolbar.createDiv({ cls: 'native-wordpress-info' });
     const actions = toolbar.createDiv({ cls: 'native-wordpress-actions' });
-    this.publishButton = actions.createEl('button', { text: this.plugin.text('preview.publish'), attr: { type: 'button' } });
+    this.articleButton = actions.createEl('button', { text: this.plugin.text('article.commandCurrent'), attr: { type: 'button' } });
     this.checkButton = actions.createEl('button', { text: this.plugin.text('preview.check'), attr: { type: 'button' } });
     this.restoreButton = actions.createEl('button', { text: this.plugin.text('preview.restore'), attr: { type: 'button' } });
     this.recoveryButton = actions.createEl('button', { text: this.plugin.text('paired.recover'), attr: { type: 'button' } });
     this.feedbackEl = root.createDiv({ cls: 'native-wordpress-feedback', attr: { 'aria-live': 'polite' } });
     this.frame = root.createEl('iframe', { cls: 'native-wordpress-frame', attr: { title: this.plugin.text('preview.toolbarTitle'), sandbox: '' } });
     this.frame.setAttribute('sandbox', '');
-    this.publishButton.addEventListener('click', () => { void this.plugin.runAction('publish'); });
+    this.articleButton.addEventListener('click', () => {
+      const workspace = this.plugin.app.workspace;
+      if (workspace.activeLeaf === this.leaf) {
+        const file = workspace.getActiveFile();
+        const editors = workspace.getLeavesOfType('markdown').filter(leaf => leaf.view.file === file &&
+          leaf.view.containerEl?.ownerDocument === this.contentEl.ownerDocument);
+        if (editors.length === 1) {
+          const editor = editors[0];
+          const ref = workspace.on('active-leaf-change', leaf => {
+            workspace.offref(ref);
+            if (leaf === editor) this.plugin.openArticleCheck(true);
+          });
+          this.plugin.registerEvent(ref);
+          workspace.setActiveLeaf(editor, { focus: true });
+          return;
+        }
+      }
+      this.plugin.openArticleCheck(true);
+    });
     this.checkButton.addEventListener('click', () => { void this.plugin.runAction('checkStatus'); });
     this.restoreButton.addEventListener('click', () => { this.plugin.openRestoreModal(); });
     this.recoveryButton.addEventListener('click', () => { void this.plugin.runPairedAction('recover'); });
@@ -221,7 +242,7 @@ class BlogPreviewView extends ItemView {
 
   update(preview) {
     this.preview = preview || null;
-    if (!this.infoEl || !this.publishButton || !this.checkButton) return;
+    if (!this.infoEl || !this.articleButton || !this.checkButton) return;
     this.infoEl.empty();
     const siteUrl = safeSiteUrl(preview?.siteUrl || this.plugin.settings.siteUrl);
     const publishedUrl = safePostUrl(preview?.publishedLink || '', siteUrl);
@@ -241,8 +262,8 @@ class BlogPreviewView extends ItemView {
     const issueText = Array.isArray(preview?.issues) ? preview.issues.map((item) => issueMessage(this.plugin.settings.uiLanguage, item.code)).filter(Boolean).join(' ') : '';
     const styleText = this.plugin.styleMessage ? this.plugin.text(this.plugin.styleMessage) : '';
     this.feedbackEl.setText([issueText, styleText].filter(Boolean).join(' '));
-    this.publishButton.setText(this.plugin.text(preview?.publishedLink ? 'preview.update' : 'preview.publish'));
-    this.publishButton.disabled = true;
+    this.articleButton.setText(this.plugin.text('article.commandCurrent'));
+    this.articleButton.disabled = this.busy;
     this.checkButton.disabled = true;
     this.checkButton.hidden = true;
     this.restoreButton.disabled = true;
@@ -250,7 +271,14 @@ class BlogPreviewView extends ItemView {
     this.recoveryButton.setText(this.plugin.text('paired.recover'));
     this.recoveryButton.disabled = this.busy || this.plugin.recoveryBusy === true;
     if (this.frame) this.frame.setAttribute('title', this.plugin.text('preview.toolbarTitle'));
-    if (this.frame && preview) this.frame.srcdoc = buildFrameDocument(preview.html, localKatexCss(), this.plugin.previewImages, this.plugin.customCss);
+    this.renderFrame();
+  }
+
+  renderFrame() {
+    if (!this.frame || !this.preview) return;
+    const light = this.contentEl.ownerDocument?.body?.classList.contains('theme-light');
+    this.frame.srcdoc = buildFrameDocument(this.preview.html, localKatexCss(),
+      this.plugin.previewImages, this.plugin.customCss, light);
   }
 
   setBusy(value) {
@@ -437,6 +465,7 @@ class NativeWordPressPlugin extends Plugin {
     this.registerLocalizedCommands();
     this.settingsTab = new BlogSettingsTab(this.app, this);
     this.addSettingTab(this.settingsTab);
+    this.registerEvent(this.app.workspace.on('css-change', () => this.currentView?.renderFrame()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => {
       this.invalidatePairedRecovery();
       this.controller.invalidate('active-leaf-change');

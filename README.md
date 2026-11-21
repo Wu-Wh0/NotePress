@@ -8,9 +8,9 @@ The published **0.2.0** release is a desktop Obsidian plugin that uses WordPress
 
 > Use [published releases](https://github.com/Wu-Wh0/NotePress/releases) for installable packages. The repository is currently private; source and release downloads require an authorized GitHub account. NotePress 0.2.0 uses the new `notepress` ID. If you have version 0.1.0 (`wordpress-publisher`), read the migration section before installing it.
 
-The installation instructions describe the published 0.2.0 Obsidian plugin. See [Development](#development) for the paired WordPress and Obsidian plugins in progress.
+See [Paired plugins](#paired-plugins) for the two packages and the shared Markdown workflow. The one-way publishing and migration instructions below apply to 0.2.0.
 
-[Installation](#installation) · [First publish](#first-publish) · [Upgrading from 0.1.0](#upgrading-from-010) · [Supported content](#supported-content) · [Development](#development)
+[Paired plugins](#paired-plugins) · [0.2.0 installation](#installation) · [First publish](#first-publish) · [Upgrading from 0.1.0](#upgrading-from-010) · [Supported content](#supported-content)
 
 ## What it does
 
@@ -120,9 +120,27 @@ WordPress native REST has no atomic transaction or compare-and-swap guarantee. A
 
 </details>
 
-## Development
+## Paired plugins
 
-The desktop development candidate provides **Select article and check**. Load an article page, select a post and click **Check selected article**. An active work draft whose base matches current WordPress state can be imported. Preview a new note in an existing folder or enter an existing note's Vault-relative path. Review the title and body, then confirm. For an existing note, you can keep the local body, adopt the work draft or edit a merged body. The note keeps its filename and frontmatter. The association records the exact WordPress title. If either side changes during confirmation, review the refreshed comparison and confirm again.
+### Install both plugins
+
+The paired plugins require Obsidian desktop 1.11.4 or later, WordPress 7.1.4 or later, and PHP 8.3 or later. The WordPress site needs HTTPS, REST API access, and application passwords.
+
+1. Get `notepress.zip` and `notepress-wordpress.zip` from the same paired version. Upload and activate `notepress-wordpress.zip` from the WordPress Plugins screen.
+2. Extract `notepress.zip` into `<vault>/.obsidian/plugins/notepress/` and enable NotePress in **Settings → Community plugins**.
+3. In NotePress settings, enter the site's HTTPS root URL and your author username, then select that account's [application password](#wordpress-application-password).
+
+To upgrade from `0.2.0` to the paired version, retain the NotePress data in your
+Vault and install the matching WordPress plugin. Resolve any uncertain legacy
+publication before upgrading. Use **Select article and check** to select the
+active Markdown draft and link your existing note. Legacy publication records
+do not create paired associations automatically.
+
+### Write and publish
+
+In the WordPress dashboard, open **文章 → NotePress 写作** (Posts → NotePress writing) to create a draft, or choose **NotePress 写作** from one of your own posts. Enter the Markdown body and click **保存工作稿** (Save work draft) before importing it in Obsidian.
+
+In Obsidian, run **Select article and check**. Load an article page, select a post and click **Check selected article**. An active work draft whose base matches current WordPress state can be imported. Preview a new note in an existing folder, choose an existing note from the Vault, or enter its Vault-relative path. Review the title and body, then confirm. For an existing note, you can keep the local body, adopt the work draft or edit a merged body. The note keeps its filename and frontmatter. The association records the exact WordPress title. If either side changes during confirmation, review the refreshed comparison and confirm again.
 
 Adopting or merging the body during import saves verified WordPress images beside the note. If an image is unavailable, the import preserves the reference and lists it in the result. If the note was written but the association failed to save, select that note once it appears in the Vault and confirm again. Associations use Vault-relative paths.
 
@@ -140,9 +158,9 @@ describes its independent install package and guarded integration checks.
 
 ## Draft release workflow
 
-The release workflow prepares a verified Obsidian GitHub Draft, which a
-maintainer publishes separately. It does not distribute a paired WordPress
-release. Version/tag requirements and the release checklist live in
+The release workflow prepares a GitHub Draft with both paired install packages,
+checksums and byte-for-byte download verification. A maintainer publishes
+separately. Version and tag requirements and the release checklist live in
 [CONTRIBUTING](CONTRIBUTING.md#commits-and-releases).
 
 ## Modules and evidence

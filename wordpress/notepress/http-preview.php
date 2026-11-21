@@ -295,7 +295,7 @@ function page() {
         'editor' => add_query_arg('page', 'notepress-preview', admin_url('edit.php')),
     ], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) . ';', 'before');
     if ($new) {
-        echo '<div class="wrap"><h1>NotePress 写作</h1><h2>新建草稿</h2>' .
+        echo '<div class="wrap notepress-author"><h1>NotePress 写作</h1><h2>新建草稿</h2>' .
             '<p>只新建草稿，不会公开发布。创建后进入同一文章继续写作。</p>' .
             '<p><label for="notepress-draft-title">标题</label>' .
             '<input id="notepress-draft-title" type="text" class="large-text" disabled></p>' .
@@ -309,7 +309,7 @@ function page() {
             '<p><a href="' . esc_url(admin_url('edit.php')) . '">返回文章列表</a></p></div>';
         return;
     }
-    echo '<div class="wrap" id="notepress-preview"><h1>NotePress 写作</h1><h2 id="notepress-preview-title">' .
+    echo '<div class="wrap notepress-author" id="notepress-preview"><h1>NotePress 写作</h1><h2 id="notepress-preview-title">' .
         esc_html($post->post_title) . '</h2><p id="notepress-preview-excerpt"></p>' .
         '<p>编辑不会改变公开文章。保存工作稿后，检查并预览，再明确发布到原文章。</p>' .
         '<fieldset id="notepress-editor" disabled><p><label for="notepress-author-title">标题</label>' .
@@ -319,7 +319,7 @@ function page() {
         '<p><label for="notepress-author-markdown">Markdown 正文</label>' .
         '<textarea id="notepress-author-markdown" class="large-text code" rows="20"></textarea></p>' .
         '<p id="notepress-author-terms"></p></fieldset>' .
-        '<p><label for="notepress-author-image">添加图片（PNG/JPEG，最多 5 MiB）</label> ' .
+        '<h2>图片</h2><p class="notepress-author-actions"><label for="notepress-author-image">添加图片（PNG/JPEG，最多 5 MiB）</label> ' .
         '<input id="notepress-author-image" type="file" accept="image/png,image/jpeg" disabled> ' .
         '<button type="button" class="button" id="notepress-author-upload" disabled>上传并插入</button></p>' .
         (current_user_can('upload_files') ? '' : '<p class="description">当前账号没有上传图片的权限。</p>') .
@@ -327,11 +327,9 @@ function page() {
         '<p id="notepress-author-image-reference"></p>' .
         '<button type="button" class="button" id="notepress-author-insert" disabled>插入已上传图片</button> ' .
         '<button type="button" class="button" id="notepress-author-abandon" disabled>结束这次上传</button></div>' .
-        '<p><button type="button" class="button" id="notepress-author-check">检查变化</button> ' .
+        '<h2>工作稿</h2><p class="notepress-author-actions"><button type="button" class="button" id="notepress-author-check">检查变化</button> ' .
         '<button type="button" class="button" id="notepress-author-load" disabled>使用服务器工作稿</button> ' .
-        '<button type="button" class="button button-primary" id="notepress-author-save" disabled>保存工作稿</button> ' .
-        '<button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button> ' .
-        '<button type="button" class="button button-primary" id="notepress-author-publish" disabled>发布到原文章</button></p>' .
+        '<button type="button" class="button button-primary" id="notepress-author-save" disabled>保存工作稿</button></p>' .
         '<details id="notepress-comparison"><summary>查看输入、服务器工作稿与公开稿</summary>' .
         '<h3>当前输入</h3><pre id="notepress-comparison-local" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
         '<h3>服务器工作稿</h3><pre id="notepress-comparison-work" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
@@ -342,13 +340,16 @@ function page() {
         '<details id="notepress-local-recovery" hidden><summary>刚才的页面输入（仅保留在此页）</summary>' .
         '<pre id="notepress-local-previous" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
         '<button type="button" class="button" id="notepress-author-restore">恢复刚才的页面输入</button></details>' .
-        '<p><button type="button" class="button" id="notepress-author-recover">核查未确认操作</button> ' .
-        '<button type="button" class="button" id="notepress-author-retry" disabled>重试原操作</button> ' .
-        '<a id="notepress-public-link" hidden>查看已核实的公开文章</a></p>' .
+        '<details><summary>恢复未确认操作</summary><p class="notepress-author-actions">' .
+        '<button type="button" class="button" id="notepress-author-recover">核查未确认操作</button> ' .
+        '<button type="button" class="button" id="notepress-author-retry" disabled>重试原操作</button></p></details>' .
         '<details><summary>解除管理</summary><p>保留服务器工作稿和历史，恢复原生编辑。未保存输入仍只在此页面。</p>' .
         '<button type="button" class="button" id="notepress-author-release" disabled>解除当前管理</button></details>' .
-        '<p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
-        '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe></div>';
+        '<h2>预览与发布</h2><p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
+        '<p><button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button></p>' .
+        '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe>' .
+        '<p class="notepress-author-actions"><button type="button" class="button button-primary" id="notepress-author-publish" disabled>发布到原文章</button> ' .
+        '<a id="notepress-public-link" hidden>查看已核实的公开文章</a></p></div>';
 }
 
 function register_hooks() {
@@ -400,7 +401,13 @@ function register_hooks() {
         return $served;
     }, PHP_INT_MAX, 4);
     add_action('admin_menu', static function () {
-        add_posts_page('NotePress 写作', 'NotePress 写作', 'edit_posts', 'notepress-preview', __NAMESPACE__ . '\\page');
+        $screen = add_posts_page('NotePress 写作', 'NotePress 写作', 'edit_posts', 'notepress-preview', __NAMESPACE__ . '\\page');
+        if ($screen) {
+            add_action("load-$screen", static function () {
+                wp_enqueue_style('notepress-author', plugins_url('author.css', __FILE__), [],
+                    substr(hash_file('sha256', __DIR__ . '/author.css'), 0, 16));
+            });
+        }
     });
     add_filter('post_row_actions', static function ($actions, $post) {
         if ($post->post_type === 'post' && (int) $post->post_author === get_current_user_id() &&

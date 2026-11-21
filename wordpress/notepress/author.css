@@ -1,0 +1,63 @@
+.notepress-author {
+  max-width: 68rem;
+  overflow-wrap: anywhere;
+}
+
+.notepress-author > h2 {
+  margin-block: 24px 10px;
+}
+
+.notepress-author fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.notepress-author label {
+  display: block;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.notepress-author .large-text {
+  box-sizing: border-box;
+}
+
+.notepress-author-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.notepress-author-actions > label {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.notepress-author input[type="file"] {
+  max-width: 100%;
+}
+
+.notepress-author details {
+  margin-block: 10px;
+}
+
+.notepress-author summary {
+  cursor: pointer;
+}
+
+.notepress-author [role="status"] {
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--wp-admin-theme-color, #2271b1);
+  background: #fff;
+}
+
+.notepress-author iframe {
+  box-sizing: border-box;
+  max-width: 100%;
+  height: clamp(16rem, 58dvh, 40rem);
+  border: 1px solid #c3c4c7;
+  background: #fff;
+}

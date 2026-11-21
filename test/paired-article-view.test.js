@@ -15,6 +15,7 @@ class Element {
   }
   empty() { this.children = []; }
   createEl(tag, options) { const child = new Element(tag, options); this.children.push(child); return child; }
+  descendants() { return this.children.flatMap(child => [child, ...child.descendants()]); }
   addEventListener(name, callback) { this.listeners[name] = callback; }
   click() { if (!this.disabled) return this.listeners.click(); }
 }
@@ -52,8 +53,8 @@ function fixture() {
       }),
     }),
   });
-  const button = label => view.contentEl.children.find(child => child.tag === 'button' && child.text === label);
-  const text = () => view.contentEl.children.map(child => child.text).join('\n');
+  const button = label => view.contentEl.descendants().find(child => child.tag === 'button' && child.text === label);
+  const text = () => view.contentEl.descendants().map(child => child.text).join('\n');
   return { view, calls, behavior, button, text };
 }
 
@@ -87,7 +88,7 @@ test('article view opens without requests and explicitly lists selects and check
   assert.deepEqual(sample.calls, []);
   assert.match(sample.text(), /当前笔记未关联/);
   await sample.button('读取文章列表').click();
-  const row = sample.view.contentEl.children.find(child => child.text.startsWith('41 ·'));
+  const row = sample.view.contentEl.descendants().find(child => child.text.startsWith('41 ·'));
   await row.click();
   assert.deepEqual(sample.calls, ['secret', 'probe', 'list']);
   await sample.button('检查所选文章').click();

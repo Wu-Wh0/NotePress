@@ -10,7 +10,7 @@ const PRODUCT_ENTRY = path.join(ROOT, 'src', 'main.js');
 const DEFAULT_OUTPUT = path.join(DIST_ROOT, 'notepress');
 const EXPECTED = Object.freeze({
   packageName: 'obsidian-notepress',
-  packageVersion: '0.2.0',
+  packageVersion: '0.3.0',
   pluginId: 'notepress',
   pluginName: 'NotePress',
   minAppVersion: '1.11.4',
@@ -20,6 +20,16 @@ const EXPECTED = Object.freeze({
 });
 const EXTERNALS = ['obsidian', 'electron', 'node:*'];
 const SAFE_EXTERNAL = (specifier) => specifier === 'obsidian' || specifier === 'electron' || specifier.startsWith('node:');
+const RUNTIME_LICENSES = {
+  entities: 'LICENSE',
+  katex: 'LICENSE',
+  'linkify-it': 'LICENSE',
+  'markdown-it': 'LICENSE',
+  mdurl: 'LICENSE',
+  'punycode.js': 'LICENSE-MIT.txt',
+  'uc.micro': 'LICENSE.txt',
+};
+const INSTALL_FILES = ['main.js', 'manifest.json', 'styles.css', 'LICENSE', 'THIRD_PARTY_NOTICES.md'];
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_unused, index) => {
   let value = index;
   for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
@@ -126,7 +136,7 @@ function resolveOutputPaths(outputDir) {
     if (!stat.isDirectory() || stat.isSymbolicLink()) fail('unsafe_output_directory');
   }
   validateOutputFile(archivePath);
-  for (const name of ['main.js', 'manifest.json', 'styles.css']) validateOutputFile(path.join(absolute, name));
+  for (const name of INSTALL_FILES) validateOutputFile(path.join(absolute, name));
   return { outputDir: absolute, archivePath };
 }
 
@@ -250,7 +260,8 @@ function validateMetadata() {
       || packageJson.dependencies?.katex !== expectedDeps.katex
       || packageJson.devDependencies?.esbuild !== expectedDevDeps.esbuild) fail('dependency_pin_mismatch');
   const locked = lock.packages?.[''];
-  if (lock.lockfileVersion !== 3 || lock.name !== packageJson.name || locked?.name !== packageJson.name
+  if (lock.lockfileVersion !== 3 || lock.name !== packageJson.name || lock.version !== packageJson.version
+      || locked?.name !== packageJson.name
       || locked?.version !== packageJson.version
       || !sameRecord(locked.dependencies, packageJson.dependencies)
       || !sameRecord(locked.devDependencies, packageJson.devDependencies)) fail('package_lock_mismatch');
@@ -258,7 +269,7 @@ function validateMetadata() {
       || manifest.version !== EXPECTED.packageVersion || manifest.minAppVersion !== EXPECTED.minAppVersion
       || manifest.isDesktopOnly !== true) fail('manifest_invalid');
   if (!versions || Array.isArray(versions) || typeof versions !== 'object'
-      || Object.keys(versions).length !== 1 || versions[EXPECTED.packageVersion] !== EXPECTED.minAppVersion) {
+      || versions[EXPECTED.packageVersion] !== EXPECTED.minAppVersion) {
     fail('versions_invalid');
   }
 
@@ -349,7 +360,27 @@ async function build({ entryFile = PRODUCT_ENTRY, outputDir = DEFAULT_OUTPUT } =
   const bundle = Buffer.from(result.outputFiles[0].contents);
   const styles = safeInputFile(path.join(ROOT, 'styles.css'), 'styles_missing');
   if (/@import|url\(["']?https?:/iu.test(styles.toString('utf8'))) fail('styles_not_offline');
-  const files = { 'main.js': bundle, 'manifest.json': metadata.manifestBytes, 'styles.css': styles };
+  const bundledPackages = new Set(['katex']);
+  for (const input of Object.keys(result.metafile.inputs)) {
+    const dependency = input.split('node_modules/').at(-1);
+    if (dependency === input) continue;
+    const [first, second] = dependency.split('/');
+    bundledPackages.add(first.startsWith('@') ? `${first}/${second}` : first);
+  }
+  if (bundledPackages.has('markdown-it')) bundledPackages.add('entities');
+  const notices = [safeInputFile(path.join(ROOT, 'THIRD_PARTY_NOTICES.md'), 'notices_missing').toString('utf8')];
+  for (const name of [...bundledPackages].sort()) {
+    if (!Object.hasOwn(RUNTIME_LICENSES, name)) fail('runtime_license_not_listed');
+    const license = safeInputFile(path.join(ROOT, 'node_modules', name, RUNTIME_LICENSES[name]), 'runtime_license_missing');
+    notices.push(`## Obsidian bundle license for ${name}\n\n${license.toString('utf8')}`);
+  }
+  const files = {
+    'main.js': bundle,
+    'manifest.json': metadata.manifestBytes,
+    'styles.css': styles,
+    LICENSE: safeInputFile(path.join(ROOT, 'LICENSE'), 'license_missing'),
+    'THIRD_PARTY_NOTICES.md': Buffer.from(notices.join('\n\n')),
+  };
   const archive = makeZip(files);
 
   ensureDirectorySafe(paths.outputDir);
