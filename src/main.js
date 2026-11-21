@@ -6,12 +6,16 @@ const path = require('node:path');
 const { createHostController, sanitizeSettings } = require('./host-controller');
 const { extractImageReferences, renderArticle } = require('./article');
 const { createPairedHostRuntime } = require('./paired-host-runtime');
+const { createPairedJournal } = require('./paired-journal');
 const { createPairedArticleRuntime } = require('./paired-article-runtime');
 const { createPairedArticleView } = require('./paired-article-view');
+const { createAssociationStore } = require('./paired-import');
+const { createImportNotes } = require('./paired-import-notes');
 const { readPreviewCss, safeCustomCss } = require('./preview-css');
 const { LANGUAGES, normalizeLocale, translate, issueMessage } = require('./i18n');
 
-const { Plugin, ItemView, PluginSettingTab, Setting, SecretComponent, MarkdownView, TFile, FileSystemAdapter, Notice } = obsidian;
+const { Plugin, ItemView, PluginSettingTab, Setting, SecretComponent, MarkdownView, TFile, FileSystemAdapter,
+  FuzzySuggestModal, Notice } = obsidian;
 const PairedArticleView = createPairedArticleView(obsidian.Modal);
 const VIEW_TYPE = 'native-wordpress-preview';
 const CONTENT_SECURITY_POLICY = "default-src 'none'; img-src blob: data:; font-src data:; style-src 'unsafe-inline'; script-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';";
@@ -440,10 +444,12 @@ class NativeWordPressPlugin extends Plugin {
     }));
     this.registerEvent(this.app.workspace.on('editor-change', (_editor, view) => {
       const active = this.selectedFile;
-      if (active !== this.app.workspace.getActiveFile() &&
+      const article = this.articleModal?.runtime?.snapshot();
+      const compareOnConfirm = Boolean(article?.plan || article?.author);
+      if (!compareOnConfirm && active !== this.app.workspace.getActiveFile() &&
           (!view?.file?.path || view.file.path === this.app.workspace.getActiveFile()?.path)) this.articleModal?.invalidate();
       if (!active || (view?.file?.path && view.file.path !== active.path)) return;
-      this.invalidatePairedRecovery();
+      this.invalidatePairedRecovery(!compareOnConfirm);
       this.controller.invalidate('editor-change');
       this.scheduleRefresh();
     }));
@@ -470,6 +476,10 @@ class NativeWordPressPlugin extends Plugin {
   }
 
   async getPairedJournalDirectory() {
+    return this.getPairedDataDirectory('journal', 'paired');
+  }
+
+  async getPairedDataDirectory(...segments) {
     if (this.legacyInstallState?.blocked || this.unloaded) return null;
     const adapter = this.app.vault?.adapter;
     if (typeof FileSystemAdapter !== 'function' || !(adapter instanceof FileSystemAdapter)
@@ -480,7 +490,7 @@ class NativeWordPressPlugin extends Plugin {
       if (!path.isAbsolute(root) || path.isAbsolute(configDir) ||
           configDir.split(/[\\/]/u).some(part => !part || part === '.' || part === '..') ||
           !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(this.manifest.id)) return null;
-      const directory = path.join(root, configDir, 'plugins', this.manifest.id, 'journal', 'paired');
+      const directory = path.join(root, configDir, 'plugins', this.manifest.id, ...segments);
       const entry = await inspectSafeEntry(directory, root);
       if (entry && !entry.isDirectory()) return null;
       if (this.app.vault.adapter !== adapter || adapter.getBasePath() !== root ||
@@ -512,10 +522,34 @@ class NativeWordPressPlugin extends Plugin {
     if (this.legacyInstallState?.blocked) return this.runAction('article-check');
     this.articleModal?.close();
     const ownerWindow = this.app.workspace.containerEl?.ownerDocument?.defaultView;
+    const { vault, workspace } = this.app;
+    const adapter = vault.adapter;
+    const root = typeof FileSystemAdapter === 'function' && adapter instanceof FileSystemAdapter
+      ? adapter.getBasePath?.() : null;
     const modal = new PairedArticleView(this.app, {
       unassociated,
+      notePath: workspace.getActiveFile()?.path ?? '',
       text: key => this.text(key),
+      chooseNote: typeof FuzzySuggestModal === 'function' ? selected => {
+        const picker = new class extends FuzzySuggestModal {
+          getItems() { return vault.getMarkdownFiles(); }
+          getItemText(file) { return file.path; }
+          onChooseItem(file) { selected(file.path); }
+        }(this.app);
+        picker.open();
+      } : null,
       createRuntime: () => createPairedArticleRuntime({
+        notes: createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow, root, safeEntry: inspectSafeEntry }),
+        getStore: async () => {
+          const directory = await this.getPairedDataDirectory('association');
+          return directory && createAssociationStore(directory, ownerWindow?.navigator?.locks);
+        },
+        getAuthorJournal: async (binding, client) => {
+          const directory = await this.getPairedJournalDirectory();
+          return directory && createPairedJournal({ directory, site: binding.site, actor: binding.actor,
+            locks: ownerWindow?.navigator?.locks, client });
+        },
+        onUnverified: () => new Notice(this.text('article.import-write-unverified'), 8000),
         ...this.#articleDependencies,
         ownerWindow,
         isOwnerCurrent: owner => this.app.workspace.containerEl?.ownerDocument?.defaultView === owner,
@@ -542,8 +576,10 @@ class NativeWordPressPlugin extends Plugin {
   }
 
   handleVaultChange(filePath) {
-    if (filePath === this.selectedFile?.path) this.invalidatePairedRecovery();
-    else if (filePath === this.app.workspace.getActiveFile()?.path) this.articleModal?.invalidate();
+    const article = this.articleModal?.runtime?.snapshot();
+    const compareOnConfirm = Boolean(article?.plan || article?.author);
+    if (filePath === this.selectedFile?.path) this.invalidatePairedRecovery(!compareOnConfirm);
+    else if (!compareOnConfirm && filePath === this.app.workspace.getActiveFile()?.path) this.articleModal?.invalidate();
     if (filePath && filePath === this.settings.previewCssPath) this.refreshStyle();
     if (this.controller.invalidate('vault-change', filePath)) this.scheduleRefresh();
   }
@@ -629,8 +665,8 @@ class NativeWordPressPlugin extends Plugin {
     return { status: 'blocked', reason: 'paired-write-closed' };
   }
 
-  invalidatePairedRecovery() {
-    this.articleModal?.invalidate();
+  invalidatePairedRecovery(invalidateArticle = true) {
+    if (invalidateArticle) this.articleModal?.invalidate();
     this.recoveryRevision += 1;
     this.#pairedRuntime?.invalidate();
     this.currentView?.setBusy?.(false);

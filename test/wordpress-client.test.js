@@ -9,6 +9,9 @@ const { after, before, test } = require('node:test');
 const { URL } = require('node:url');
 const { createWordPressClient } = require('../src/wordpress-client');
 const { createPairedWordPressClient, createPairedArticleReadClient, pairedRequestHash } = require('../src/paired-client');
+const { createPairedArticleRuntime } = require('../src/paired-article-runtime');
+const { createImportNotes } = require('../src/paired-import-notes');
+const { createAssociationStore } = require('../src/paired-import');
 const crypto = require('node:crypto');
 
 let fixtureDir;
@@ -18,7 +21,7 @@ test('paired selected reader exposes only explicit read operations', () => {
   assert.equal(typeof createPairedArticleReadClient, 'function');
   const reader = createPairedArticleReadClient({ siteUrl: 'https://synthetic.invalid',
     username: 'synthetic-author', secret: 'synthetic-secret' });
-  assert.deepEqual(Object.keys(reader).sort(), ['checkPostChanges', 'getWork', 'listPosts', 'probe']);
+  assert.deepEqual(Object.keys(reader).sort(), ['checkImportMedia', 'checkPostChanges', 'getWork', 'listPosts', 'probe']);
 });
 
 function readerCanonical(value) {
@@ -119,6 +122,140 @@ test('paired selected reader uses PHP canonical golden rules and strict read cap
     .map(request => [request.method, request.route]), [
     ['GET', '/notepress/v1/posts/41/changes'], ['GET', '/notepress/v1/posts/41/work'],
   ]);
+});
+
+test('import projection is explicit and requires an active, matching, digest-verified work version', async context => {
+  let mode = 'active';
+  const fixture = await articleReaderFixture(context, values => {
+    const original = values.changes.current.snapshot;
+    const retained = structuredClone(values.work.current.snapshot);
+    const released = mode === 'released';
+    if (!released) Object.assign(original.owner, { managed: true, writer: 'notepress', epoch: 2, state: 'active' });
+    if (mode === 'drift') retained.native.post_title = 'Older title';
+    values.changes.current.fingerprint = values.fingerprint(original);
+    const content = { domain: 'notepress-complete-content', schema: 'np-content-v2', render_version: 'np-render-v1',
+      markdown: '# Synthetic work\n', title: 'Draft title', excerpt: 'Deferred summary',
+      html: '<h1>Synthetic work</h1>', formulas: [], media: [], terms: [] };
+    values.work.authority = { state: released ? 'released' : 'active', writer_epoch: released ? 3 : 2, revision: 1 };
+    values.work.work = { schema: 'np-work-version-v1', site: original.site, actor: 23, post: 41,
+      operation_id: 'synthetic-import', writer_epoch: 2, revision: 1, native: retained,
+      base: values.fingerprint(retained), content, content_digest: values.fingerprint(content) };
+    if (mode === 'tampered') content.markdown += 'changed after digest';
+    values.work.comparison = mode === 'drift' ? 'changed' : 'matches';
+  });
+  await fixture.reader.probe();
+  await fixture.reader.checkPostChanges(41);
+  assert.equal((await fixture.reader.getWork(41)).draft, undefined);
+  await fixture.reader.checkPostChanges(41);
+  const { draft } = await fixture.reader.getWork(41, { forImport: true });
+  assert.equal(draft.title, 'Draft title');
+  assert.equal(draft.body, '# Synthetic work\n');
+  assert.equal(draft.hasExcerpt, true);
+  assert.equal(Object.hasOwn(draft, 'html'), false);
+  for (const unavailable of ['drift', 'released']) {
+    mode = unavailable;
+    await fixture.reader.checkPostChanges(41);
+    assert.equal((await fixture.reader.getWork(41, { forImport: true })).draft, undefined);
+  }
+  mode = 'tampered';
+  await fixture.reader.checkPostChanges(41);
+  await assert.rejects(fixture.reader.getWork(41, { forImport: true }), { code: 'INVALID_RESPONSE' });
+  assert.ok(fixture.requests.every(request => request.method === 'GET'));
+});
+
+test('confirmed image import reads only referenced article attachments and preserves unavailable references', async t => {
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aB9sAAAAASUVORK5CYII=', 'base64');
+  const hash = crypto.createHash('sha256').update(image).digest('hex');
+  const body = '![first](notepress-media:5 "title")\n\n> ![second][pic]\n\n[pic]: notepress-media:5\n\n' +
+    '![denied](notepress-media:6) ![redirect](notepress-media:7) ![changed](notepress-media:8) ' +
+    '![offsite](notepress-media:9) ![unmapped](notepress-media:12)\n\n`![literal](notepress-media:10)`\n';
+  const source = (origin, id) => id === 9 ? 'https://outside.invalid/image.png' : `${origin}/uploads/${id}.png`;
+  const fixture = await pairedFixture(t, ({ req, res, route, discovery }) => {
+    const origin = new URL(discovery.site.home_url).origin;
+    if (route?.startsWith('/wp/v2/media/')) {
+      const id = Number(route.split('/').at(-1));
+      if (id === 6) return sendJson(res, 403, {});
+      return sendJson(res, 200, { id, author: 23, media_type: 'image', mime_type: 'image/png',
+        source_url: source(origin, id) });
+    }
+    if (req.url.startsWith('/uploads/')) {
+      assert.equal(req.headers.authorization, undefined);
+      if (req.url === '/uploads/7.png') {
+        res.writeHead(302, { Location: '/uploads/11.png' });
+        return res.end();
+      }
+      res.writeHead(200, { 'Content-Type': 'image/png' });
+      return res.end(req.url === '/uploads/8.png' ? Buffer.from('changed') : image);
+    }
+    if (route === '/notepress/v1/posts') {
+      return sendJson(res, 200, { site: discovery.site, actor: 23, page: 1, per_page: 20, total: 1,
+        total_pages: 1, items: [{ id: 41, type: 'post', status: 'draft', owner: 23, title: 'Synthetic',
+          modified_gmt: '', link: '' }] });
+    }
+    const values = readerResponses(discovery.site);
+    const snapshot = values.changes.current.snapshot;
+    Object.assign(snapshot.owner, { managed: true, writer: 'notepress', epoch: 2, state: 'active' });
+    values.changes.current.fingerprint = values.fingerprint(snapshot);
+    const content = { domain: 'notepress-complete-content', schema: 'np-content-v2', render_version: 'np-render-v1',
+      markdown: body, title: 'Synthetic', excerpt: '', html: '', formulas: [], terms: [],
+      media: [5, 6, 7, 8, 9, 10].map(id => ({ id, owner: 23,
+        source: { url: source(origin, id), mime: 'image/png', sha256: hash } })) };
+    values.work.authority = { state: 'active', writer_epoch: 2, revision: 1 };
+    values.work.work = { schema: 'np-work-version-v1', site: discovery.site.id, actor: 23, post: 41,
+      operation_id: 'synthetic-media-import', writer_epoch: 2, revision: 1, native: values.work.current.snapshot,
+      base: values.work.current.fingerprint, content, content_digest: values.fingerprint(content) };
+    values.work.comparison = 'matches';
+    return sendJson(res, 200, route.endsWith('/changes') ? values.changes : values.work);
+  }, discovery => {
+    discovery.features.check_post_changes = true;
+    discovery.versions.change_check = 'np-change-check-v1';
+    discovery.versions.change_check_fingerprint = 'np-public-v1';
+    return discovery;
+  });
+  const root = fs.mkdtempSync(path.join(fixtureDir, 'media-vault-'));
+  const notePath = 'Synthetic.md';
+  const owner = { closed: false, location: { href: 'app://obsidian.md/index.html' } };
+  owner.window = owner;
+  owner.document = { defaultView: owner };
+  class TFile { constructor(filePath) { this.path = filePath; } }
+  let indexed = null;
+  const notes = createImportNotes({ root, TFile, workspace: { iterateAllLeaves() {} },
+    vault: { getAbstractFileByPath: () => indexed, read: file => fs.promises.readFile(path.join(root, file.path), 'utf8') },
+    safeEntry: entry => fs.promises.lstat(entry) });
+  const createRuntime = () => createPairedArticleRuntime({ ownerWindow: owner, isOwnerCurrent: () => true,
+    getSettings: () => ({ siteUrl: fixture.siteUrl, username: fixture.clientOptions.username, secretRef: 'fixture' }),
+    getSecret: () => fixture.clientOptions.secret,
+    getSelectionContext: () => ({ file: indexed }), notes,
+    trustedCa: { siteUrl: fixture.siteUrl, certificate: certPem },
+    getStore: () => createAssociationStore(path.join(root, 'association'), { request: (_, __, act) => act({}) }),
+  });
+  const runtime = createRuntime();
+  await runtime.listPage();
+  runtime.select(runtime.snapshot().items[0]);
+  await runtime.checkSelected();
+  await runtime.prepare('new', '');
+  assert.equal(fixture.requests.filter(req => req.route?.startsWith('/wp/v2/media/') || !req.route).length, 0);
+  assert.equal((await runtime.confirm(runtime.snapshot().plan, 'adopt')).status, 'imported');
+  const { binding, matched, unavailableImages } = runtime.snapshot();
+  const [{ target, id }] = binding.media;
+  assert.equal(id, 5);
+  assert.equal(binding.notePath, notePath);
+  assert.deepEqual(fs.readFileSync(path.join(root, target)), image);
+  const written = fs.readFileSync(path.join(root, notePath), 'utf8');
+  assert.equal(written, body.replace('notepress-media:5 "title"', `${target} "title"`).replace('![second][pic]', `![second](${target})`));
+  assert.deepEqual(unavailableImages, [6, 7, 8, 9, 12].map(id => `notepress-media:${id}`));
+  assert.equal(matched.pending, false);
+  assert.deepEqual(fixture.requests.filter(req => req.route === null).map(req => req.url),
+    ['/uploads/5.png', '/uploads/7.png', '/uploads/8.png']);
+  assert.deepEqual(fixture.requests.filter(req => req.route?.startsWith('/wp/v2/media/')).map(req => req.route),
+    [5, 6, 7, 8].map(id => `/wp/v2/media/${id}`));
+  assert.ok(fixture.requests.every(req => req.method === 'GET'));
+  indexed = new TFile(notePath);
+  const restarted = createRuntime();
+  assert.equal((await restarted.loadBinding()).status, 'linked');
+  assert.deepEqual(restarted.snapshot().binding.media, [{ id, target }]);
+  assert.equal((await restarted.checkBinding()).status, 'checked');
+  assert.equal(restarted.snapshot().matched.pending, false);
 });
 
 test('paired selected reader preserves exact PHP alt metadata in public current and retained snapshots', async context => {

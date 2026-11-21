@@ -71,8 +71,8 @@ test('article runtime has no eager secret or network and checks only an explicit
   assert.equal(sample.runtime.snapshot().result.baseline, 'required');
   assert.equal(sample.runtime.snapshot().result.writeAuthorized, false);
   assert.doesNotMatch(JSON.stringify(sample.runtime.snapshot()), /PRIVATE_REMOTE_BODY|SYNTHETIC_SECRET/);
-  assert.deepEqual(Object.keys(sample.runtime).sort(),
-    ['checkSelected', 'dispose', 'invalidate', 'listPage', 'select', 'snapshot']);
+  assert.equal(sample.runtime.snapshot().importAvailable, false);
+  assert.equal(sample.runtime.snapshot().plan, null);
 });
 
 test('article runtime paginates empty pages and retires old rows instead of inferring no articles', async () => {

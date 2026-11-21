@@ -13,7 +13,7 @@ this repository. These are different installation and capability boundaries:
 
 | Surface | Current development behavior | Boundary |
 | --- | --- | --- |
-| Desktop host | Local preview, explicit original-operation recovery, explicit article selection and read-only checks | Old publication and association writes are closed; no paired note import, common local baseline or complete handoff |
+| Desktop host | Local preview, original-operation recovery, and the associated-note import, handback, remote preview and publication flow | Each write targets a confirmed note or the original WordPress article. |
 | WordPress plugin | Article reads, controlled work storage, author editing, preview qualification, media, same-post publication and exact operation results | Operations require their own capabilities, bindings and guards; a read is not writing permission |
 | Release workflow | Builds and verifies an Obsidian GitHub Draft | Does not distribute the paired WordPress package or publish the Draft |
 
@@ -30,7 +30,10 @@ preview views, lifecycle invalidation and the article dialog.
 | --- | --- |
 | [`main.js`](../src/main.js), [`i18n.js`](../src/i18n.js) | Host composition, native UI and localized messages |
 | [`host-controller.js`](../src/host-controller.js), [`article.js`](../src/article.js), `preview-*` | Selected editor source and referenced images, safe local rendering, preview lifetime and invalidation |
-| [`paired-article-runtime.js`](../src/paired-article-runtime.js), [`paired-article-view.js`](../src/paired-article-view.js) | Explicit pagination, selection and read-only checking; suppress stale results after context changes or close |
+| [`paired-article-runtime.js`](../src/paired-article-runtime.js), [`paired-article-view.js`](../src/paired-article-view.js) | Explicit pagination, selection, checks and confirmed import |
+| [`paired-import.js`](../src/paired-import.js), [`paired-import-notes.js`](../src/paired-import-notes.js) | Initial comparison state, durable local association, exclusive note creation and guarded local edits |
+| [`paired-import-media.js`](../src/paired-import-media.js) | Detects image references, fetches and verifies selected attachment bytes, and rewrites only migrated image uses |
+| [`paired-author.js`](../src/paired-author.js) | Compares the linked note and work version, confirms one-sided updates, qualifies preview and publication, and verifies the original write before advancing the association checkpoint |
 | [`paired-host-runtime.js`](../src/paired-host-runtime.js), [`paired-journal.js`](../src/paired-journal.js) | Exact original-operation recovery under the main Window's Web Lock; retain confirmed records |
 | [`paired-client.js`](../src/paired-client.js) | Capability negotiation, site/actor/post bindings, complete fingerprints and paired operation contracts |
 | [`wordpress-client.js`](../src/wordpress-client.js) | Bounded HTTPS transport, native REST client, transport errors and response limits |
@@ -42,8 +45,8 @@ methods do not mean that ordinary desktop writing is enabled.
 
 The article path is `main → article runtime/view → paired reader → HTTPS`.
 The recovery path is `main → host runtime → paired journal/client → HTTPS`.
-They serve different purposes: a selected article observation neither creates
-an association nor advances an operation journal or a common baseline.
+Import refreshes the selected work through the article path. Explicit
+confirmation then writes the selected note if needed and records the association.
 
 ## WordPress entry and dependencies
 
@@ -73,12 +76,20 @@ WordPress ZIP. No Composer process runs on an author's site.
 
 | Data | Owner and meaning |
 | --- | --- |
-| Note text and editor buffer | Obsidian Vault/user; the paired desktop paths currently do not import or overwrite them |
+| Note text and editor buffer | Obsidian Vault/user. Import preserves existing frontmatter and rechecks the complete original at the write boundary. An existing target uses a single saved active editor or a `Vault.process` callback with no target editor view. |
 | Plugin settings | Vault configuration; stores a secret reference, with the value supplied by native SecretStorage |
 | Paired operation journal | Desktop plugin data under `journal/paired`; durable recovery evidence, not a note association or common baseline |
 | Legacy publication journal | Separate native REST recovery state; must not be repurposed as paired import state |
 | Work text, versions, owner and exact results | WordPress private plugin storage; published post state remains a separate core object |
-| Local association/common baseline | Not implemented; no current file format is promised |
+| Local association/initial comparison | `association/bindings.json` under the Vault plugin directory. Vault-relative path, site, actor, article and title identify the association. Revision, writer epoch and work/local/remote digests preserve the first comparison. Migrated attachment IDs map to filenames beside the note. |
+
+Exclusive creation installs a completed file without overwriting an existing
+path. Obsidian discovers this file through its normal Vault indexing. If a note
+write succeeds and association persistence fails, the author can explicitly
+select the indexed note and repeat comparison and confirmation. The note,
+images and binding have separate persistence boundaries, so a failed import
+can leave verified image files in the note folder. Matching image bytes are
+reused on retry.
 
 Checks do not reserve, acknowledge or clear journal records. Unknown dispatched
 writes are recovered by their exact operation identity, not blindly repeated.
@@ -105,11 +116,10 @@ separate verification layers.
 
 ## Where changes belong
 
-Follow the dependency boundary involved in a change rather than splitting files
-by line count. Host wiring stays in `main`; read-only orchestration stays in the
-article runtime; protocol validation stays in the client; server persistence and
-HTTP adapters remain distinct. New persistent import state needs its own agreed
-contract before implementation, not a reuse of the operation journal by accident.
+Host wiring stays in `main`, article selection and import confirmation in the
+article runtime, and remote protocol validation in the client. Server persistence
+and HTTP adapters remain distinct. The local association and the original-operation
+journal have separate storage.
 
 Update this map when actual responsibilities change. Keep pending designs,
 machine paths, acceptance logs and temporary runtime procedures out of it.

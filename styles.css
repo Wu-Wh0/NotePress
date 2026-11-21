@@ -143,3 +143,17 @@
   border: 1px solid var(--background-modifier-border);
   padding: 0.4rem 0.65rem;
 }
+.notepress-import-body {
+  max-height: 14rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notepress-author-preview {
+  display: block;
+  width: 100%;
+  min-height: 20rem;
+  background: white;
+  border: 1px solid var(--background-modifier-border);
+}

@@ -2,7 +2,7 @@
 
 This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. The published 0.2.0 release remains the one-way Obsidian plugin. The WordPress development candidate includes shared drafts, controlled writes, an author editing interface, restricted preview, same-post publishing, media and operation recovery.
 
-The desktop development host supports explicit operation recovery and explicit article selection with read-only remote checks. Publication, association, common-baseline and note-writeback paths remain closed; the complete paired workflow is unfinished. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
+The desktop development host supports article import and association, guarded handback, remote preview and qualified same-ID publication. It can recover the original result of an uncertain write. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
 
 ## Ground rules
 

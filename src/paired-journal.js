@@ -163,6 +163,7 @@ function createPairedJournal({ directory, site, actor, locks, client } = {}) {
     return locks.request(key, { mode: 'exclusive', ifAvailable: true }, async lock => {
       requireState(lock !== null && lock !== undefined, 'PAIRED_JOURNAL_BUSY');
       let accepting = true;
+      let reservation = null;
       let tail = Promise.resolve();
       const started = [];
       function enqueue(task) {
@@ -180,9 +181,18 @@ function createPairedJournal({ directory, site, actor, locks, client } = {}) {
           return enqueue(async () => {
             const prior = await read();
             requireState(prior.record.slot === null, 'PAIRED_OPERATION_UNRESOLVED');
-            return replace(prior, { state: 'pending', intent: frozen, receipt: null });
+            const record = await replace(prior, { state: 'pending', intent: frozen, receipt: null });
+            reservation = pairedJournalDigest(record);
+            return record;
           });
         },
+        cancelUnsent: expectedDigest => enqueue(async () => {
+          const prior = await read();
+          requireState(prior.record.slot?.state === 'pending' && reservation === expectedDigest &&
+            pairedJournalDigest(prior.record) === expectedDigest, 'PAIRED_CONFIRMATION_STALE');
+          reservation = null;
+          return replace(prior, null);
+        }),
         recover: () => enqueue(recover),
         acknowledge: expectedDigest => enqueue(async () => {
           const prior = await read();
