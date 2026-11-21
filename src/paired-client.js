@@ -268,7 +268,7 @@ function createPairedWordPressClient(options) {
           item.type === 'post' && ['draft', 'publish'].includes(item.status) && typeof item.title === 'string'));
       return response;
     },
-    async getWork(post) {
+    async getWork(post, { verifyContent = false } = {}) {
       requireInput(integer(post, 1));
       const current = await identity();
       const response = await requestJson({ route: route(`posts/${post}/work`) });
@@ -290,6 +290,28 @@ function createPairedWordPressClient(options) {
         response.work !== null && response.work.revision === response.authority.revision &&
           response.authority.writer_epoch === response.work.writer_epoch +
             (response.authority.state === 'released' ? 1 : 0));
+      if (verifyContent) {
+        const { snapshot, fingerprint } = response.current;
+        const verifyDigest = (schema, value, expected) => expected === `${schema}:sha256:` +
+          crypto.createHash('sha256').update(canonical(value), 'utf8').digest('hex');
+        requireResponse(snapshot.site === current.site.id && snapshot.post_id === post &&
+          snapshot.native.ID === post && snapshot.native.post_author === current.ownerID &&
+          verifyDigest('np-native-state-v1', snapshot, fingerprint));
+        if (response.work) {
+          const { work } = response;
+          requireResponse(work.native?.site === current.site.id && work.native.post_id === post &&
+            verifyDigest('np-native-state-v1', work.native, work.base) &&
+            work.content.domain === 'notepress-complete-content' && Array.isArray(work.content.terms) &&
+            work.content.terms.length <= 128 && work.content.terms.every(term => plain(term) &&
+              ['category', 'post_tag'].includes(term.taxonomy) && integer(term.term_id, 1)) &&
+            Array.isArray(work.content.media) && work.content.media.length <= 32 &&
+            work.content.media.every((item, index) => integer(item?.id, 1) &&
+              (index === 0 || item.id > work.content.media[index - 1].id) && typeof item.source?.mime === 'string' &&
+              typeof item.source.sha256 === 'string' && HASH.test(item.source.sha256)) &&
+            verifyDigest('np-content-v2', work.content, work.content_digest) &&
+            response.comparison === (work.base === fingerprint ? 'matches' : 'changed'));
+        }
+      }
       return response;
     },
     async prepareWork(value) {
@@ -392,6 +414,7 @@ function createPairedArticleReadClient(options) {
   const { origin, basePath, requestJson } = createRestConnection(fixed);
   let binding;
   let observation;
+  let importMedia;
   const route = value => '/notepress/v1/' + value;
   const digest = (schema, value) => schema + ':sha256:' +
     crypto.createHash('sha256').update(canonical(value), 'utf8').digest('hex');
@@ -501,6 +524,7 @@ function createPairedArticleReadClient(options) {
       }
       binding = { site: { ...site }, ownerID: user.id };
       observation = undefined;
+      importMedia = undefined;
       return copy(binding);
     },
     async listPosts({ page = 1, perPage = 20 } = {}) {
@@ -527,6 +551,7 @@ function createPairedArticleReadClient(options) {
           (typeof options.base === 'string' && /^np-public-v1:sha256:[a-f0-9]{64}$/u.test(options.base))));
       current();
       observation = undefined;
+      importMedia = undefined;
       const response = await requestJson({ route: route(`posts/${post}/changes`),
         ...(Object.hasOwn(options, 'base') ? { query: { base: options.base } } : {}) });
       requireResponse(plain(response) && canonical(response.site) === canonical(current().site));
@@ -539,7 +564,7 @@ function createPairedArticleReadClient(options) {
       observation = copy({ post, current: response.current });
       return { post, fingerprint: response.current.fingerprint, comparison: response.comparison };
     },
-    async getWork(post) {
+    async getWork(post, { forImport = false } = {}) {
       requireInput(integer(post, 1) && observation?.post === post);
       const observed = observation;
       observation = undefined;
@@ -590,10 +615,36 @@ function createPairedArticleReadClient(options) {
           work.content_digest === digest('np-content-v2', work.content) &&
           response.comparison === (work.base === response.current.fingerprint ? 'matches' : 'changed'));
       }
+      const draft = forImport && authority.state === 'active' && response.comparison === 'matches' ? {
+        site: current().site.id, actor: current().ownerID, post, revision: work.revision,
+        epoch: work.writer_epoch, digest: work.content_digest,
+        native: response.current.fingerprint, public: observed.current.fingerprint,
+        title: work.content.title, body: work.content.markdown,
+        hasExcerpt: work.content.excerpt !== '', hasTerms: work.content.terms.length > 0,
+        media: work.content.media.map(item => ({ id: item?.id, owner: item?.owner,
+          url: item?.source?.url, sha256: item?.source?.sha256, mime: item?.source?.mime })),
+      } : null;
+      if (draft) {
+        requireResponse(draft.media.length <= 32 && draft.media.every((item, index) =>
+          integer(item.id, 1) && (index === 0 || item.id > draft.media[index - 1].id) && integer(item.owner) &&
+          typeof item.url === 'string' && typeof item.sha256 === 'string' && HASH.test(item.sha256) &&
+          typeof item.mime === 'string'));
+        importMedia = { post, entries: copy(draft.media) };
+      }
       return { post, publicFingerprint: observed.current.fingerprint,
         nativeFingerprint: response.current.fingerprint, workState: authority.state,
         revision: authority.revision, workComparison: response.comparison,
-        baseline: 'required', writeAuthorized: false };
+        baseline: 'required', writeAuthorized: false,
+        ...(draft ? { draft } : {}),
+      };
+    },
+    async checkImportMedia(post, id) {
+      const entry = importMedia?.post === post && importMedia.entries.find(item => item.id === id);
+      requireInput(Boolean(entry));
+      const result = await requestJson({ route: `/wp/v2/media/${id}`, query: { context: 'view',
+        _fields: 'id,author,media_type,mime_type,source_url' } });
+      requireResponse(result?.id === id && result.author === entry.owner && result.media_type === 'image' &&
+        result.mime_type === entry.mime && result.source_url === entry.url);
     },
   });
 }

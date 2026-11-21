@@ -122,13 +122,17 @@ WordPress native REST has no atomic transaction or compare-and-swap guarantee. A
 
 ## Development
 
-The desktop development candidate also provides **Select article and check**. Open the native Article check dialog, explicitly load one page of article metadata, select a post, then click **Check selected article**. Opening the dialog or selecting a row does not connect. It reads only the selected post's public snapshot and controlled work state; it does not import, save, publish, download media or write a note or journal. **Check current note article association** currently reports that no paired association exists and offers the same selection dialog. Temporary selection creates neither an association nor a common baseline.
+The desktop development candidate provides **Select article and check**. Load an article page, select a post and click **Check selected article**. An active work draft whose base matches current WordPress state can be imported. Preview a new note in an existing folder or enter an existing note's Vault-relative path. Review the title and body, then confirm. For an existing note, you can keep the local body, adopt the work draft or edit a merged body. The note keeps its filename and frontmatter. The association records the exact WordPress title. If either side changes during confirmation, review the refreshed comparison and confirm again.
 
-Results are observations from two separate reads, not an atomic snapshot or writing permission. The candidate reports that first alignment is required; it cannot classify local versus remote changes without a local common baseline. Complete synchronization, paired note import and local writeback remain unfinished.
+Adopting or merging the body during import saves verified WordPress images beside the note. If an image is unavailable, the import preserves the reference and lists it in the result. If the note was written but the association failed to save, select that note once it appears in the Vault and confirm again. Associations use Vault-relative paths.
+
+Open the associated note and run **Check current note article association**, then **Check linked article**. Review a one-sided change before adopting the WordPress body or handing back the local body. If both sides changed, the dialog preserves both and blocks handback and publication. Handback keeps the work draft's title, excerpt and terms. With both sides aligned, request the WordPress preview, then confirm publication to the article ID shown. If a write's outcome is uncertain, use **Check the original operation result** to resolve it before continuing.
+
+An article-list check is an observation based on two separate reads. Local import, associated-note checks, handback and publication have their own confirmations and version checks.
 
 The product direction is one NotePress plugin on WordPress and one on desktop Obsidian, maintained in this repository and distributed as separate install packages. The intended workflow uses explicit draft handoff, conflict detection and author publishing while preserving the same post ID. Ordinary authors will not need another community plugin, a custom theme, CLI/SSH, Composer, Node/Astro, Python, WSL or a persistent bridge.
 
-The WordPress candidate provides controlled work, preview, publication and exact operation recovery. The desktop host provides local preview and explicit paired operation recovery while its old publication and association write paths remain closed. Missing or incompatible paired support must never trigger a silent fallback to old body overwrites. See the [architecture](docs/architecture.md) for actual module and data boundaries and the [protocol](docs/protocol.md) for implemented contracts.
+See the [architecture](docs/architecture.md) and [protocol](docs/protocol.md) for the implemented contracts.
 
 Development commands, dependency pins and verification by change are maintained
 in [CONTRIBUTING](CONTRIBUTING.md). The [WordPress guide](wordpress/README.md)

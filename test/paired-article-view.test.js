@@ -57,6 +57,30 @@ function fixture() {
   return { view, calls, behavior, button, text };
 }
 
+test('a qualified preview uses a sandbox and enables the separate publish action after the frame loads', async () => {
+  const View = createPairedArticleView(Modal);
+  const author = { status: 'preview', version: { title: 'Work title', post: 41, revision: 2 },
+    preview: { html: '<p>Remote body</p>', imageUrls: [] } };
+  const actions = [];
+  const view = new View({}, { text: key => key, onClosed() {}, createRuntime: () => ({
+    snapshot: () => ({ status: 'idle', items: [], author, unavailableImages: [] }),
+    authorAction: (action, reviewed) => actions.push([action, reviewed]),
+  }) });
+  view.contentEl.ownerDocument = { createElement: () => ({ content: { querySelectorAll: () => [] } }) };
+  view.open();
+  const frame = view.contentEl.children.find(child => child.tag === 'iframe');
+  assert.match(frame.srcdoc, /default-src 'none'; img-src 'none'/);
+  assert.match(frame.srcdoc, /<p>Remote body<\/p>/);
+  const publish = view.contentEl.children.find(child => child.text === 'article.author-confirm-publish');
+  assert.equal(publish.disabled, true);
+  publish.click();
+  assert.deepEqual(actions, []);
+  frame.listeners.load();
+  assert.equal(publish.disabled, false);
+  await publish.click();
+  assert.deepEqual(actions, [['publish', author]]);
+});
+
 test('article view opens without requests and explicitly lists selects and checks using text only and no baseline claims', async () => {
   const sample = fixture();
   sample.view.open();

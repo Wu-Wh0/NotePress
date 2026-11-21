@@ -246,6 +246,39 @@ current ownership eligibility for a writer, or an atomic compare-and-swap.
 State can change after collection. Revision IDs and modified timestamps are not
 used as substitutes for the complete snapshot.
 
+For local import, the desktop client uses the same selected article reads and
+requires an active work version whose base matches the observed native state.
+The client verifies the complete work content digest before exposing title and
+Markdown to the import dialog. Confirmation reads both routes again and compares
+the validated work version and fingerprints with those shown in the dialog.
+Changing the version or the local original refreshes the comparison. These reads
+do not reserve a WordPress version while the desktop saves its local note.
+
+During confirmed import, the attachment candidates are the intersection of
+parsed `notepress-media:<ID>` image occurrences in the chosen body and that
+work version's complete-content media list. The client checks each selected
+ID through core `GET /wp/v2/media/{id}` and matches the author, MIME and source
+URL against the article manifest. It retrieves image bytes from the matching
+same-origin HTTPS uploads URL without application credentials or redirects.
+Download and storage are bounded. Only bytes with the recorded SHA-256 and
+matching response MIME can replace an original reference. Code, unrelated
+attachments and unrecognized or unavailable image references are preserved.
+If downloads succeed, confirmation refreshes the article before changing local
+files. The local association retains the site and post identity plus the
+attachment-ID-to-filename mapping for comparison and later handback.
+The associated-note desktop flow reuses the verified site, author and post
+ID for handback, preview, publication and result recovery. It compares the
+local body and active work version against the latest checkpoint or the
+initial import. With changes on both sides, neither handback nor publication
+is offered. The handback request retains the current title, excerpt and term
+IDs, restoring canonical image IDs only from the current work manifest and
+verified imported image files. It uses server preparation before reserving an
+original operation. Publication requires a separate confirmation against the
+displayed version and a fresh original preview receipt. The desktop verifies
+the original result and current version before storing a new checkpoint and
+acknowledging the journal. A committed result with diverged current state
+retains the journal for further resolution.
+
 The ordinary plugin can be enabled or disabled normally. Deactivation/uninstall
 preserves article/source/work/revision/media data and does not leave persistent
 MU protection executing. While disabled, native WordPress editing may continue;
@@ -2033,9 +2066,9 @@ network activity on load. An explicit pending-operation command or preview
 button probes the configured site/actor and reads this separate journal; an
 occupied slot is recovered under its Web Lock through the original operation
 GET. Recovery does not depend on an active Markdown note. Full results remain
-transient; the UI reports only a short outcome. Confirmed records are retained.
-There is no ordinary host reserve, acknowledgement, clearing, terminal-metadata
-confirmation, note writeback or checkpoint advancement.
+transient; the UI reports only a short outcome. The standalone recovery
+command retains the confirmed record. The associated-note flow completes the
+verified save or publication checkpoint before acknowledging its own record.
 
 The candidate's old publishing, status-reconciliation and association-restoration
 entry points refuse, including direct controller calls; local preview remains
@@ -2043,8 +2076,8 @@ available. No unavailable paired capability falls back to the old writer.
 Settings, selection, owner-window invalidation and unload abort or invalidate
 the host call and prevent later recovery dispatch/UI results. An already-started
 journal confirmation can still settle durably; cancellation is not rollback.
-This does not implement common baselines, selected-note association, import,
-source conversion or a host writer. Isolated native acceptance covers
+The paired associated-note flow is documented with the selected-article
+contract. Isolated native acceptance of the standalone recovery covers
 multiple-window lock/file protection with a SIMULATED network, and separately
 real WordPress HTTPS original-operation recovery and repeated reads with
 restricted site trust. A further new application process loaded the retained

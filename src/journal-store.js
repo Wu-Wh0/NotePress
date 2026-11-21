@@ -410,4 +410,5 @@ function createJournalStore({ directory, siteUrl } = {}) {
   return { load, save, resolve, reserve, bind };
 }
 
-module.exports = { createJournalStore, journalFiles: { checkDirectory, inspectRegularFile, readBytes } };
+module.exports = { createJournalStore, journalFiles: { checkDirectory, inspectRegularFile, readBytes,
+  maxRecordBytes: MAX_RECORD_BYTES } };
