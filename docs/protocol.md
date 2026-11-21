@@ -347,15 +347,15 @@ This negotiation neither replaces the operation client's stricter discovery nor
 shares its identity cache. HTTPS, application-password authentication, response
 budgets and cancellation use the existing transport.
 
-Opening the native Article check dialog makes no request. Explicit Load reads
-one metadata page (20 items); navigation is manual, including filtered empty
-pages. Selecting an exact row from the current page does not fetch its content.
-An explicit Check probes the identity, then reads that post's changes without a
-base and its work exactly once each. It does not request the basic post body,
-preview, arbitrary media or other articles. There is currently no consumable
-paired note association: the current-note command reports the missing
-association and offers selection. No legacy path/hash record is promoted to a
-paired association. Temporary selection is not persisted.
+Opening the native article selector reads the first metadata page (20 items).
+Navigation between pages remains manual, including filtered empty pages.
+Selecting an exact row from the current page probes the identity, then reads
+that post's changes without a base and its work. The check does not request
+the basic post body, preview, arbitrary media or other articles. A new row
+selection supersedes any still-running check. The current-note command
+checks an existing association or offers selection when no association
+exists. Temporary selection is not persisted, and legacy path/hash records
+do not become paired associations.
 
 The reader verifies both complete snapshot digests with the existing canonical
 encoding. Public and native fingerprints remain different domains. It projects
@@ -369,30 +369,18 @@ Media alt metadata retains its exact `{exists, value}` representation in every
 snapshot: absence is `false/null`, while a present value is a string, including
 the empty string. These states remain distinct in the complete fingerprint.
 
-No local common baseline is available. The UI reports first alignment is
-required, separately describing any retained server work and its comparison
-against the observed native state. It does not claim local equality, a
-remote-only change, conflict resolution, trusted public Markdown or write
-eligibility. It uses native text only and does not display remote bodies,
-public-source material, raw errors or credentials.
+The article reader has no local common baseline. Import establishes a
+baseline through a separate, confirmed note association. The current-note
+check compares that baseline, the note and the current work. A verified
+handback can load the preview for the newly saved revision. Adopting text,
+handback and publication require the author's separate confirmation.
 
 The owner is the fixed workspace main Window. Modal, page/row, settings,
 identity, note/leaf and lifetime changes invalidate old results. The reader has
 its own abort/revision state, no journal/directory dependency and no write
 methods. It neither requires an empty operation slot nor changes ordinary
-operation recovery. Closing, reopening and unload suppress late success and
-failure. No reserve, acknowledgement, baseline/association/note write,
-publication or polling is introduced. Core authentication usage metadata is
-outside this business-state read-only promise.
-
-Separate isolated real WordPress HTTPS and native desktop acceptance cover one
-metadata page, explicit selection of a synthetic post, both changes/work reads,
-the no-common-baseline and retained-work result, and closing/reopening without
-extra requests. Local tests cover additional pagination, permission refusal,
-projection mismatches and in-flight invalidation; these are not additional
-native-run claims. Test resources and credentials were restored or removed
-after the run. This does not establish import, common-baseline persistence or
-the complete paired workflow.
+operation recovery. Closing, reopening and unloading suppress late results.
+Core authentication can update usage metadata during these reads.
 
 <details>
 <summary>Design reference only: unimplemented external reconciliation workflow</summary>

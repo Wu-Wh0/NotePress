@@ -1,13 +1,13 @@
 # Contributing
 
-This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. The published 0.2.0 release remains the one-way Obsidian plugin. The WordPress development candidate includes shared drafts, controlled writes, an author editing interface, restricted preview, same-post publishing, media and operation recovery.
+This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. Paired releases start at 0.3.0 and include shared drafts, controlled writes, an author editing interface, restricted preview, same-post publishing, media and operation recovery. The 0.2.0 release remains available for the one-way Obsidian workflow.
 
-The desktop development host supports article import and association, guarded handback, remote preview and qualified same-ID publication. It can recover the original result of an uncertain write. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository is currently private. Contributions are reviewed by the repository owner; external pull requests are not part of the current workflow.
+The desktop plugin supports article import and association, guarded handback, remote preview and qualified same-ID publication. It can recover the original result of an uncertain write. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository is currently private. The repository owner reviews contributions.
 
 ## Ground rules
 
 - The direction in `README.md` is one NotePress plugin on each platform, without another community plugin, custom theme, second browser approval, CLI/SSH, Composer, Node/Astro, Python, WSL or an always-on bridge as an author requirement. Development tools are not installation prerequisites.
-- Keep the published Obsidian release and incomplete paired implementation clearly distinguished. Follow [docs/protocol.md](docs/protocol.md) for implemented server behavior; do not silently fall back to old body overwrites when paired support is missing or incompatible.
+- Use matching paired packages and follow [docs/protocol.md](docs/protocol.md) for implemented server behavior. When paired support is missing or incompatible, stop the paired write and explain what the author needs to update.
 - Never commit credentials, application passwords, cookies, nonces, vault absolute paths, databases, generated install files or private runtime evidence. Plugin settings store a secret reference only.
 - Do not repeat an indeterminate publication to test it. Unknown create or media outcomes stay blocked until a human checks the exact remote state.
 

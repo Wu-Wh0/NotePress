@@ -7,11 +7,11 @@ marked and collapsed in the protocol, not treated as runtime requirements.
 
 ## Product boundaries
 
-The published Obsidian 0.2.0 release is a one-way native REST publisher. The
-development branch builds paired WordPress and desktop Obsidian plugins from
-this repository. These are different installation and capability boundaries:
+The Obsidian 0.2.0 release is a one-way native REST publisher. The paired
+release, available from 0.3.0, provides WordPress and desktop Obsidian plugins
+from this repository:
 
-| Surface | Current development behavior | Boundary |
+| Surface | Current behavior | Boundary |
 | --- | --- | --- |
 | Desktop host | Local preview, original-operation recovery, and the associated-note import, handback, remote preview and publication flow | Each write targets a confirmed note or the original WordPress article. |
 | WordPress plugin | Article reads, controlled work storage, author editing, preview qualification, media, same-post publication and exact operation results | Operations require their own capabilities, bindings and guards; a read is not writing permission |
@@ -23,19 +23,28 @@ Developer tools and isolated integration fixtures are not author prerequisites.
 
 ### Optional site renderer
 
-The proposed third surface is the site's presentation layer. Obsidian edits the
-local note, WordPress owns the work revision and publish decision, and the
-site renders a selected revision. A site running Astro can supply an explicit
-preview adapter, while an ordinary WordPress site can use the built-in preview.
-The first paired package does not require that adapter.
+Obsidian edits the local note, WordPress owns the work revision and publish
+decision, and the optional site renderer would show that revision in the
+site's presentation layer. The paired plugins currently ship a built-in
+preview. Vault CSS changes refresh the local preview.
 
-For issue #17, use the existing Vault CSS refresh for local styling. For
-site-faithful preview, ask the site renderer for a versioned preview of the exact
-work revision. WordPress can resolve block templates and global styles on the
-server. For PHP themes and Astro components, render on the server that owns the
-theme. Reload a preview when the renderer or theme version changes. Live
-replacement of Astro components belongs to an isolated development server.
-Preserve WordPress's separate publish receipt and original-operation checks.
+For issue #17, isolated probes confirmed that WordPress resolves a block
+template, its template part and global styles on the server. Updating the
+part and styles changed the preview while the work revision and content
+digest stayed the same. A missing template used the built-in preview in the
+probe. An isolated Astro development endpoint also picked up a component
+edit on the next request without restarting the server.
+
+For a product integration, WordPress would qualify the selected revision
+before any render request and check the returned revision and renderer
+version. A WordPress renderer would resolve the active theme on its own
+server. An external renderer such as Astro would require site-admin
+configuration and server-to-server authorization for unpublished content.
+Display output would use a restricted preview surface, private uncached
+responses and a built-in fallback when the renderer is unavailable. Publish
+qualification and operation recovery remain separate. Site renderer
+integration, classic theme compatibility and live updates in an open
+preview remain unimplemented.
 
 ## Desktop entry and dependencies
 

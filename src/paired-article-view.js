@@ -43,11 +43,27 @@ function createPairedArticleView(Modal) {
       this.opened = true;
       this.failed = false;
       this.running = false;
+      this.focusLabel = null;
       this.listOpen = !this.unassociated;
       this.runtime = this.createRuntime();
       this.contentEl.classList?.add('notepress-article');
-      this.render();
-      if (this.unassociated && this.notePath) void this.execute(() => this.runtime.loadBinding());
+      this.headingEl = this.contentEl.createEl('h2', { text: this.text('article.title') });
+      this.statusEl = this.contentEl.createEl('p', { cls: 'notepress-article-status',
+        attr: { role: 'status', tabindex: '-1' } });
+      this.bodyEl = this.contentEl.createEl('div', { cls: 'notepress-article-body' });
+      void this.execute(() => this.openArticle());
+    }
+
+    async openArticle() {
+      const revision = this.revision;
+      if (this.unassociated && this.notePath) {
+        const { status } = await this.runtime.loadBinding();
+        if (!this.opened || this.revision !== revision) return;
+        if (status === 'linked') return this.runtime.checkBinding();
+        if (status && status !== 'unassociated') return;
+      }
+      this.listOpen = true;
+      return this.runtime.listPage();
     }
 
     invalidate() {
@@ -56,25 +72,31 @@ function createPairedArticleView(Modal) {
       if (this.opened) this.render();
     }
 
-    async execute(action) {
-      if (!this.opened || this.running) return;
+    async execute(action, checkingSelection = false, busyLabel = 'article.loading') {
+      if (!this.opened || (this.running && !(checkingSelection && this.checkingSelection))) return;
       const revision = this.revision;
       const runtime = this.runtime;
       const operation = {};
       this.pendingAction = operation;
       this.running = true;
+      this.checkingSelection = checkingSelection;
+      this.busyLabel = busyLabel;
+      this.failed = false;
       try {
         const pending = Promise.resolve(action());
         pending.catch(() => {});
         this.render();
         await pending;
       } catch {
-        runtime?.dispose();
-        if (this.opened && this.pendingAction === operation && revision === this.revision) this.failed = true;
+        if (this.opened && this.pendingAction === operation && revision === this.revision) {
+          runtime.invalidate();
+          this.failed = true;
+        }
       } finally {
         if (this.pendingAction === operation) {
           this.pendingAction = null;
           this.running = false;
+          this.checkingSelection = false;
           if (this.opened) this.render();
         }
       }
@@ -84,55 +106,44 @@ function createPairedArticleView(Modal) {
       if (!this.opened) return;
       const state = this.runtime.snapshot();
       const busy = this.running || state.busy;
-      const content = this.contentEl;
+      const content = this.bodyEl;
+      this.headingEl.textContent = this.text('article.title');
       const active = content.ownerDocument?.activeElement;
       const restoreFocus = active && content.contains(active);
-      const focusLabel = restoreFocus && (active.getAttribute('aria-label') || active.textContent);
+      if (restoreFocus) this.focusLabel = active.getAttribute('aria-label') || active.textContent;
       content.empty();
-      const heading = content.createEl('h2', { text: this.text('article.title'), attr: { tabindex: '-1' } });
-      if (this.unassociated && !state.binding) content.createEl('p', { text: this.text('article.unassociated') });
-      content.createEl('p', { text: this.text('article.observation') });
-      const statuses = new Set(['idle', 'loading', 'listed', 'selected', 'checked', 'stale', 'unavailable',
-        'settings-missing', 'secret-missing', 'selection-required', 'changed-during-read', 'incompatible',
-        'identity-changed', 'permission-denied', 'not-found', 'invalid-response', 'failed']);
-      const status = this.failed || !statuses.has(state.status) ? 'failed' : state.status;
-      content.createEl('p', { text: this.text('article.' + status), cls: 'notepress-article-status',
-        attr: { role: 'status' } });
-      const createButton = (parent, label, action, disabled = false, attr = {}) => {
-        const element = parent.createEl('button', { text: label, attr: { type: 'button', ...attr } });
-        element.disabled = busy || disabled;
-        element.addEventListener('click', () => this.execute(action));
+      if (!busy && this.unassociated && !state.binding && !state.importStatus) {
+        content.createEl('p', { text: this.text('article.unassociated') });
+      }
+      let status = `article.${state.status}`;
+      if (state.importStatus) status = `article.import-${state.importStatus}`;
+      if (state.author) status = `article.author-${state.author.status}`;
+      if (state.author?.handbackVerified) status = 'article.author-preview-after-save';
+      if (this.failed) status = 'article.action-failed';
+      if (busy) status = this.busyLabel;
+      const message = this.text(status);
+      if (this.statusEl.textContent !== message) this.statusEl.textContent = message;
+      const createButton = (parent, label, action, disabled = false, { attr, selection, primary, busyLabel } = {}) => {
+        const element = parent.createEl('button', { text: label, cls: primary ? 'mod-cta' : undefined,
+          attr: { type: 'button', ...attr } });
+        element.disabled = disabled || (busy && !(selection && this.checkingSelection));
+        element.addEventListener('click', () => this.execute(action, selection, busyLabel));
         return element;
       };
       const button = createButton.bind(null, content);
-      const list = content.createEl('details', { cls: 'notepress-article-list',
-        attr: this.listOpen ? { open: '' } : {} });
-      list.addEventListener('toggle', () => {
-        if (list.isConnected) this.listOpen = list.open;
-      });
-      list.createEl('summary', { text: this.text('article.list') });
-      const pagination = list.createEl('div', { cls: 'notepress-article-actions' });
-      const listButton = createButton.bind(null, pagination);
-      listButton(this.text('article.load'), () => { this.failed = false; return this.runtime.listPage(1); });
-      if (state.page) {
-        pagination.createEl('span', { text: `${this.text('article.page')} ${state.page} / ${state.totalPages}` });
-        listButton(this.text('article.previous'), () => this.runtime.listPage(state.page - 1), state.page <= 1);
-        listButton(this.text('article.next'), () => this.runtime.listPage(state.page + 1), state.page >= state.totalPages);
-        if (!state.items.length) list.createEl('p', { text: this.text('article.emptyPage') });
+      if (!(this.unassociated && state.binding)) {
+        this.renderList(content, state, createButton);
       }
-      const results = list.createEl('div', { cls: 'notepress-article-results' });
-      for (const item of state.items) {
-        createButton(results, `${item.id} · ${item.title} · ${this.text('article.post-' + item.status)}`, () => {
-          this.listOpen = false;
-          this.runtime.select(item);
-        }, false, { 'aria-pressed': String(state.selected?.id === item.id) });
+      if (!busy && !state.items.length && !state.binding && (this.failed || state.status !== 'listed')) {
+        button(this.text('article.retry'), () => this.openArticle(), false, { primary: true });
       }
       if (state.selected) {
         content.createEl('p', { text: `${this.text('article.selectedPost')} ${state.selected.id} · ${state.selected.title}` });
+        if (!busy && !state.result) button(this.text('article.check'), () => this.runtime.checkSelected(), false,
+          { primary: true, selection: true });
       }
-      if (state.selected) button(this.text('article.check'), () => this.runtime.checkSelected());
       if (state.result) {
-        const diagnostics = content.createEl('details', { attr: state.importAvailable ? {} : { open: '' } });
+        const diagnostics = content.createEl('details', { attr: state.importAvailable || state.binding ? {} : { open: '' } });
         diagnostics.createEl('summary', { text: this.text('article.details') });
         if (!state.binding) diagnostics.createEl('p', { text: this.text('article.baseline') });
         diagnostics.createEl('p', { text: this.text('article.work-' + state.result.workState) });
@@ -143,20 +154,46 @@ function createPairedArticleView(Modal) {
       }
       this.renderImport(content, state, button, busy, createButton);
       this.renderAuthor(content, state.author, createButton);
-      if (restoreFocus) {
-        const controls = content.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary');
-        const replacement = [...controls].find(control => control.getClientRects().length &&
-          (control.getAttribute('aria-label') || control.textContent) === focusLabel);
-        (replacement ?? heading).focus({ preventScroll: true });
+      if (restoreFocus || (active === this.statusEl && this.focusLabel && !busy)) {
+        const controls = [...content.querySelectorAll('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary')]
+          .filter(control => !control.closest('details:not([open])') || control.matches('details:not([open]) > summary'));
+        const replacement = controls.find(control => (control.getAttribute('aria-label') || control.textContent) === this.focusLabel);
+        const primary = !busy && controls.find(control => control.matches('.mod-cta'));
+        const reviewTarget = !busy && content.querySelector('.notepress-article-review-target');
+        const next = active === this.statusEl ? primary || reviewTarget || replacement : replacement || primary || reviewTarget;
+        (next || this.statusEl).focus();
+        if (!busy) this.focusLabel = null;
+      }
+    }
+
+    renderList(content, state, createButton) {
+      const list = content.createEl('details', { cls: 'notepress-article-list',
+        attr: this.listOpen ? { open: '' } : {} });
+      list.addEventListener('toggle', () => {
+        if (list.isConnected) this.listOpen = list.open;
+      });
+      list.createEl('summary', { text: this.text('article.list') });
+      if (!state.page || (!state.items.length && state.status !== 'listed')) return;
+      const pagination = list.createEl('div', { cls: 'notepress-article-actions' });
+      pagination.createEl('span', { text: `${this.text('article.page')} ${state.page} / ${state.totalPages}` });
+      createButton(pagination, this.text('article.previous'), () => this.runtime.listPage(state.page - 1), state.page <= 1);
+      createButton(pagination, this.text('article.next'), () => this.runtime.listPage(state.page + 1), state.page >= state.totalPages);
+      if (!state.items.length) list.createEl('p', { text: this.text('article.emptyPage') });
+      const results = list.createEl('div', { cls: 'notepress-article-results' });
+      for (const item of state.items) {
+        createButton(results, `${item.id} · ${item.title} · ${this.text('article.post-' + item.status)}`, async () => {
+          if (!this.runtime.select(item)) return;
+          const operation = this.pendingAction;
+          const { status } = await this.runtime.checkSelected();
+          if (this.pendingAction === operation && status === 'checked') this.listOpen = false;
+        }, false, { selection: true, attr: { 'aria-pressed': String(state.selected?.id === item.id) } });
       }
     }
 
     renderAuthor(content, state, createButton) {
       if (!state) return;
       const text = key => this.text(`article.author-${key}`);
-      const actions = content.createEl('div', { cls: 'notepress-article-actions' });
-      const perform = (key, action) => createButton(actions, text(key), () => this.runtime.authorAction(action, state));
-      content.createEl('p', { text: text(state.status), attr: { role: 'status' } });
+      if (state.previewFailed) content.createEl('p', { text: text('preview-failed') });
       if (state.link) content.createEl('p', { text: state.link });
       if (state.missingImages?.length) {
         content.createEl('p', { text: this.text('article.import-missing-images') });
@@ -169,20 +206,23 @@ function createPairedArticleView(Modal) {
           details.createEl('pre', { text: body, cls: 'notepress-import-body' });
         }
       }
-      if (state.status === 'local') perform('confirm-save', 'save');
+      const actions = content.createEl('div', { cls: 'notepress-article-actions' });
+      const perform = (key, action, busyLabel) => createButton(actions, text(key),
+        () => this.runtime.authorAction(action, state), false, { primary: true, busyLabel });
+      if (state.status === 'local') perform('confirm-save', 'save', 'article.author-saving');
       if (state.status === 'remote') perform('confirm-adopt', 'adopt');
       if (state.localBody !== undefined && ['aligned', 'saved', 'adopted', 'expired'].includes(state.status)) {
         perform('request-preview', 'preview');
       }
       if (state.preview) {
-        content.createEl('h3', { text: `${state.version.title} · #${state.version.post} · r${state.version.revision}` });
+        content.createEl('h3', { text: `${state.version.title} · #${state.version.post} · r${state.version.revision}`,
+          cls: 'notepress-article-review-target', attr: { tabindex: '-1' } });
         const document = previewDocument(content.ownerDocument, state.preview);
         if (document) {
           const frame = content.createEl('iframe', { cls: 'notepress-author-preview',
             attr: { title: text('preview'), sandbox: '', referrerpolicy: 'no-referrer' } });
           const publish = createButton(content, text('confirm-publish'),
-            () => this.runtime.authorAction('publish', state), true);
-          publish.classList?.add('mod-cta');
+            () => this.runtime.authorAction('publish', state), true, { primary: true, busyLabel: 'article.author-publishing' });
           frame.addEventListener('load', () => {
             if (this.opened && !this.running && this.runtime.snapshot().author === state) publish.disabled = false;
           }, { once: true });
@@ -202,7 +242,8 @@ function createPairedArticleView(Modal) {
         details.createEl('summary', { text: label('site') });
         details.createEl('code', { text: site });
         if (!state.matched && state.binding.localBody !== state.binding.remoteBody) paragraph(label('pending-at-import'));
-        if (this.unassociated) button(label('check-binding'), () => this.runtime.checkBinding(), notePath !== this.notePath);
+        if (this.unassociated && !busy) button(label('check-binding'), () => this.runtime.checkBinding(),
+          notePath !== this.notePath);
       }
       if (state.matched) {
         const { pending, localChanged, remoteChanged } = state.matched;
@@ -210,33 +251,36 @@ function createPairedArticleView(Modal) {
           localChanged ? 'local-changed' : 'remote-changed'));
         if (pending) paragraph(label('pending'));
       }
-      if (state.importStatus) paragraph(label(state.importStatus));
       if (state.unavailableImages.length) {
         paragraph(label('missing-images'));
         for (const reference of state.unavailableImages) content.createEl('code', { text: reference.slice(0, 180) });
       }
       if (!state.importAvailable) return;
       content.createEl('h3', { text: label('title') });
+      const plan = state.plan;
+      const target = plan ? content.createEl('details', { cls: 'notepress-article-target' }) : content;
+      if (plan) target.createEl('summary', { text: label('change-target') });
       const field = (parent, title, property) => {
         const wrapper = parent.createEl('label', { cls: 'notepress-article-field' });
         wrapper.createEl('span', { text: label(title) });
-        const input = wrapper.createEl('input', { attr: { type: 'text', 'aria-label': label(title),
+        const input = wrapper.createEl('input', { attr: { type: 'text', name: title, 'aria-label': label(title),
           autocomplete: 'off', spellcheck: 'false' } });
         input.value = this[property];
         input.disabled = busy;
         input.addEventListener('input', () => { this[property] = input.value; });
       };
-      field(content, 'folder', 'folder');
-      createButton(content, label('new'), () => {
+      field(target, 'folder', 'folder');
+      createButton(target, label('new'), () => {
         this.mergeText = undefined;
         return this.runtime.prepare('new', this.folder.trim());
-      });
-      field(content, 'note-path', 'targetPath');
-      const targetActions = content.createEl('div', { cls: 'notepress-article-actions' });
+      }, false, { primary: !state.plan });
+      field(target, 'note-path', 'targetPath');
+      const targetActions = target.createEl('div', { cls: 'notepress-article-actions' });
       if (this.chooseNote) {
         const revision = this.revision;
+        const selected = state.selected;
         createButton(targetActions, label('choose-note'), () => this.chooseNote(notePath => {
-          if (!this.opened || this.revision !== revision || this.running) return;
+          if (!this.opened || this.revision !== revision || this.running || this.runtime.snapshot().selected !== selected) return;
           this.targetPath = notePath;
           this.mergeText = undefined;
           void this.execute(() => this.runtime.prepare('existing', notePath));
@@ -253,9 +297,9 @@ function createPairedArticleView(Modal) {
           return this.runtime.prepare('existing', state.retryPath);
         });
       }
-      const plan = state.plan;
       if (!plan) return;
-      paragraph(`${label('target')} ${plan.notePath}`);
+      content.createEl('p', { text: `${label('target')} ${plan.notePath}`,
+        cls: 'notepress-article-review-target', attr: { tabindex: '-1' } });
       paragraph(`${label('work-title')} ${plan.draft.title}`);
       paragraph(label('references'));
       if (plan.draft.hasExcerpt || plan.draft.hasTerms) paragraph(label('metadata'));
@@ -283,14 +327,15 @@ function createPairedArticleView(Modal) {
       const choices = content.createEl('div', { cls: 'notepress-article-actions' });
       const choose = createButton.bind(null, choices);
       if (!plan.localNote || plan.localBody === plan.draft.body) {
-        choose(label('confirm'), () => this.runtime.confirm(plan, 'adopt'));
+        choose(label('confirm'), () => this.runtime.confirm(plan, 'adopt'), false, { primary: true });
         return;
       }
       choose(label('keep'), () => this.runtime.confirm(plan, 'keep'));
       choose(label('adopt'), () => this.runtime.confirm(plan, 'adopt'));
       choose(label('merge'), () => { this.mergeText ??= plan.localBody; });
       if (this.mergeText !== undefined) {
-        const input = content.createEl('textarea', { attr: { 'aria-label': label('merged-body'), rows: '8' } });
+        const input = content.createEl('textarea', { attr: { name: 'merged-body', autocomplete: 'off',
+          'aria-label': label('merged-body'), rows: '8' } });
         input.value = this.mergeText;
         input.disabled = busy;
         input.addEventListener('input', () => { this.mergeText = input.value; });

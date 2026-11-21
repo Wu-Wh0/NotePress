@@ -1,11 +1,10 @@
-# WordPress development candidate
+# NotePress for WordPress
 
 `notepress/` contains the independently installable WordPress half of the paired
-development candidate. It implements read routes, shared work storage,
+release, available from 0.3.0. It implements read routes, shared work storage,
 controlled writes, author editing, restricted preview, media, same-post
-publication and exact operation-result recovery. It needs no companion theme or
-extra plugin. This does not turn the released Obsidian 0.2.0 client into a paired
-client. Use the matching desktop candidate for the complete handoff workflow.
+publication and exact operation-result recovery. Use the matching desktop
+package for the author handoff workflow.
 
 From the repository root, run `npm run build:wordpress` to produce
 `dist/notepress-wordpress.zip`. The ZIP contains one `notepress/` directory with

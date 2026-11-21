@@ -46,6 +46,7 @@ async function fixture(t) {
     probe: async () => identity,
     getWork: async requested => {
       assert.equal(requested, post);
+      state.beforeWork?.();
       return structuredClone({ work: state.work, authority: { state: 'active' }, comparison: 'matches',
         current: { fingerprint: state.work.base, snapshot: { native } }, public_source: state.publicSource });
     },
@@ -57,6 +58,7 @@ async function fixture(t) {
     },
     getPreview: async input => {
       state.requests.push(input);
+      if (state.previewUnavailable) throw new Error('synthetic preview unavailable');
       assert.equal(input.work_operation, state.work.operation_id);
       return { preview: { html: '<p>Verified body</p>', receipt: 'original-preview-receipt',
         claims: { ticket_id: 'f'.repeat(64), expires_at: Math.floor(Date.now() / 1000) + 300 } } };
@@ -128,12 +130,17 @@ test('handback preserves metadata, restores mapped images, and publishes only af
   assert.equal((await runtime.checkBinding()).status, 'local');
   assert.equal((await act(runtime, 'publish')).status, 'local');
   assert.equal(state.requests.length, 0);
-  assert.equal((await act(runtime, 'save')).status, 'saved');
+  assert.equal((await act(runtime, 'save')).status, 'preview');
   const save = state.requests.find(request => request.schema === 'np-work-request-v1');
   assert.deepEqual(save.content, { markdown: 'Local edit\n\n![WP](notepress-media:5)\n', title: 'WP title',
     excerpt: 'WP excerpt', terms: { category: [terms[0].term_id], post_tag: [terms[1].term_id] } });
   assert.equal((await journal.load()).slot, null);
-  assert.equal((await act(runtime, 'preview')).status, 'preview');
+  assert.equal(runtime.snapshot().author.handbackVerified, true);
+  const preview = state.requests.find(request => request.schema === 'np-preview-request-v1');
+  assert.equal(preview.revision, 2);
+  assert.equal(preview.post, post);
+  assert.equal(preview.work_operation, save.operation_id);
+  assert.equal(preview.content_digest, save.expected_content_digest);
   assert.match(runtime.snapshot().author.preview.html, /Verified body/);
   assert.equal(state.requests.filter(request => request.action === 'publish-work').length, 0);
   assert.equal((await act(runtime, 'publish')).status, 'published');
@@ -143,6 +150,41 @@ test('handback preserves metadata, restores mapped images, and publishes only af
   assert.equal((await reopened.checkBinding()).status, 'aligned');
   assert.equal(reopened.snapshot().binding.revision, 1);
   assert.equal(reopened.snapshot().binding.checkpoint.revision, 3);
+});
+
+test('preview failure leaves verified handback intact and retry does not repeat that write', async t => {
+  const { state, restart, journal } = await fixture(t);
+  state.text = state.text.replace('Original', 'Saved despite preview failure');
+  state.previewUnavailable = true;
+  const runtime = await restart();
+  await runtime.checkBinding();
+  assert.equal((await act(runtime, 'save')).status, 'saved');
+  assert.equal(runtime.snapshot().author.previewFailed, true);
+  assert.equal(runtime.snapshot().author.preview, undefined);
+  assert.equal(runtime.snapshot().binding.checkpoint.revision, 2);
+  assert.equal((await journal.load()).slot, null);
+  state.previewUnavailable = false;
+  assert.equal((await act(runtime, 'preview')).status, 'preview');
+  assert.equal(state.requests.filter(request => request.schema === 'np-work-request-v1').length, 1);
+  assert.equal(state.requests.filter(request => request.action === 'publish-work').length, 0);
+});
+
+test('a newer remote revision arriving after handback verification cannot replace the automatic preview', async t => {
+  const { state, restart } = await fixture(t);
+  state.text = state.text.replace('Original', 'Local edit');
+  const runtime = await restart();
+  await runtime.checkBinding();
+  let readsAfterSave = 0;
+  state.beforeWork = () => {
+    if (state.work.revision === 2 && ++readsAfterSave === 2) {
+      state.work = { ...state.work, revision: 3, operation_id: 'another-writer' };
+    }
+  };
+  assert.equal((await act(runtime, 'save')).status, 'saved');
+  assert.equal(runtime.snapshot().author.previewFailed, true);
+  assert.equal(runtime.snapshot().binding.checkpoint.revision, 2);
+  assert.equal(state.requests.filter(request => request.schema === 'np-preview-request-v1').length, 0);
+  assert.equal((await act(runtime, 'preview')).status, 'remote');
 });
 
 test('localized image representation does not turn a remote-only edit into conflict, and adopting advances comparison', async t => {

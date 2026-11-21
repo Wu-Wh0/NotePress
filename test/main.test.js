@@ -123,7 +123,7 @@ const fakeObsidian = {
   Modal: FakeModal,
 };
 
-test('selected article commands open a native no-network modal with no inferred association and invalidate on host events', async () => {
+test('selected article commands open a native modal, refuse an unavailable owner and invalidate on host events', async () => {
   const Main = loadMainWithSyntheticModules();
   const { app, listeners, note } = makeApp();
   let secretReads = 0;
@@ -136,7 +136,7 @@ test('selected article commands open a native no-network modal with no inferred 
   command.callback();
   const modal = plugin.articleModal;
   assert.equal(modal.unassociated, true);
-  assert.equal(modal.runtime.snapshot().status, 'idle');
+  assert.equal(modal.runtime.snapshot().status, 'unavailable');
   assert.equal(secretReads, 0);
   listeners.workspace['active-leaf-change']();
   assert.equal(modal.runtime.snapshot().status, 'stale');
@@ -199,9 +199,11 @@ test('selected article host injects reader trust without borrowing recovery clie
   app.workspace.getActiveFile = () => selectedNote;
   plugin.commands.find(command => command.id === 'select-paired-article').callback();
   const modal = plugin.articleModal;
-  await modal.runtime.listPage();
-  modal.runtime.select(modal.runtime.snapshot().items[0]);
-  await modal.runtime.checkSelected();
+  await new Promise(resolve => setImmediate(resolve));
+  const row = modal.bodyEl.children.find(element => element.tagName === 'details').children
+    .find(element => element.className === 'notepress-article-results').children[0];
+  row.click();
+  await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(calls, [['changes', 41], ['work', 41]]);
   assert.equal(options.trustedCa.toString(), 'SYNTHETIC_CA');
   assert.equal(modal.runtime.snapshot().status, 'checked');
