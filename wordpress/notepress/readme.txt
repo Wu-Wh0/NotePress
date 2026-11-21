@@ -1,12 +1,12 @@
 === NotePress ===
 Requires at least: 7.1.4
 Requires PHP: 8.3
-Stable tag: 0.2.0
+Stable tag: 0.3.0
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
-Private development candidate: controlled paired-plugin HTTP operations.
-This is not the paired publishing product or a new public release.
+Paired with the desktop Obsidian NotePress plugin. Use the WordPress writing page
+to prepare a Markdown work draft for import, handback, preview and same-ID publication.
 Verified environment baseline: WordPress 7.1.4 / PHP 8.3.36.
 Older and newer environments have not been verified.
 

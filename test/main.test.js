@@ -765,13 +765,13 @@ test('CommonJS plugin entry registers native preview, command, settings, and a s
   assert.match(view.frame.srcdoc, /frame-src 'none'/);
   assert.doesNotMatch(view.frame.srcdoc, /<script\b/i);
   assert.doesNotMatch(view.frame.srcdoc, /href="https:\/\/outside\.example"/);
-  assert.equal(view.publishButton.disabled, true);
-  assert.equal(view.publishButton.textContent, '发布文章');
+  assert.equal(view.articleButton.disabled, false);
+  assert.equal(view.articleButton.textContent, '检查当前笔记关联文章');
   assert.equal(view.checkButton.disabled, true);
   assert.equal(notices.length, 0);
 
   view.update({ html: '<p>synthetic</p>', siteUrl: 'https://blog.example', canPublish: false, needsCheck: true, manualRequired: true });
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, false);
   assert.equal(view.checkButton.disabled, true);
   assert.match(view.infoEl.children.map(child => child.textContent).join(''), /人工核对/);
 
@@ -799,7 +799,11 @@ test('preview uses a panel-sized frame and one toolbar without a permanently dis
   assert.equal(view.recoveryButton.disabled, false);
   view.update({ html: '<p>manual</p>', needsCheck: true, manualRequired: true, siteUrl: 'https://blog.example' });
   assert.equal(view.checkButton.hidden, true);
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, false);
+  let opened;
+  plugin.openArticleCheck = current => { opened = current; };
+  view.articleButton.listeners.click();
+  assert.equal(opened, true);
   await view.onClose();
   await plugin.onunload();
 });
@@ -812,21 +816,21 @@ test('connection settings immediately invalidate displayed publication while sav
   const view = plugin.viewFactory({});
   await view.onOpen();
   await plugin.controller.refresh();
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, false);
   let release;
   plugin.saveData = () => new Promise(resolve => { release = resolve; });
   let calls = 0;
   plugin.controller.publish = async () => { calls++; return { status: 'published' }; };
   const change = plugin.updateSetting('siteUrl', 'https://new.example');
   await Promise.resolve();
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, false);
   assert.equal(plugin.lastPreview, null);
   await plugin.runAction('publish');
   assert.equal(calls, 0);
   release();
   await change;
   await plugin.controller.refresh();
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, false);
   assert.equal(plugin.lastPreview.siteUrl, 'https://new.example');
   await view.onClose();
   await plugin.onunload();
@@ -874,6 +878,17 @@ test('opaque preview document keeps wide content inside local scrollers and wrap
   assert.match(css, /article table\{[^}]*display:block[^}]*max-width:100%[^}]*overflow-x:auto/);
   assert.match(css, /\.math-scroll\{[^}]*max-width:100%[^}]*overflow-x:auto/);
   assert.ok(frame.includes(html), 'preview must retain the full code, table, list and math markup');
+});
+
+test('local preview uses the host color mode and lets Vault CSS override its palette', () => {
+  const main = loadMainWithSyntheticModules();
+  const customCss = ':root{--background-primary:#f4eee8}';
+  const light = main.buildFrameDocument('<p>body</p>', '', new Map(), customCss, true);
+  const dark = main.buildFrameDocument('<p>body</p>');
+  assert.match(light, /color-scheme:light;--background-primary:#fff;--text-normal:#222/);
+  assert.ok(light.indexOf(customCss) > light.indexOf('color-scheme:light'));
+  assert.match(dark, /color-scheme:dark/);
+  assert.doesNotMatch(dark, /color-scheme:light/);
 });
 
 test('opaque sandbox image document uses only byte-backed local raster data URLs', () => {
@@ -1066,8 +1081,8 @@ test('English selector translates major plugin UI while preserving user values a
   };
   plugin.lastPreview = preview;
   view.update(preview);
-  assert.equal(view.publishButton.textContent, 'Update article');
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.textContent, 'Check current note article association');
+  assert.equal(view.articleButton.disabled, false);
   assert.equal(view.infoEl.children[0].textContent, 'View article');
   assert.equal(view.infoEl.children[0].attributes.href, 'https://blog.example/?p=27');
   assert.match(view.infoEl.children.map(child => child.textContent).join(' '), /Unpublished changes/);
@@ -1085,9 +1100,9 @@ test('English selector translates major plugin UI while preserving user values a
   plugin.lastPreview = preview;
   await plugin.updateLocale('zh-CN');
   assert.equal(plugin.lastPreview, preview);
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, false);
   assert.equal(view.checkButton.hidden, true);
-  assert.equal(view.publishButton.textContent, '更新文章');
+  assert.equal(view.articleButton.textContent, '检查当前笔记关联文章');
   const pendingPreview = { ...preview, publishedLink: '', canPublish: true, needsCheck: true, manualRequired: false };
   plugin.lastPreview = pendingPreview;
   view.update(pendingPreview);
@@ -1095,7 +1110,7 @@ test('English selector translates major plugin UI while preserving user values a
   await plugin.updateLocale('en');
   assert.equal(view.checkButton.hidden, true);
   assert.equal(view.checkButton.disabled, true);
-  assert.equal(view.publishButton.disabled, true);
+  assert.equal(view.articleButton.disabled, true);
   assert.equal(view.restoreButton.disabled, true);
   await view.onClose();
   await plugin.onunload();

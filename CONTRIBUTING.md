@@ -62,7 +62,7 @@ documentation review.
 
 NotePress is licensed under `GPL-3.0-or-later`; see [LICENSE](LICENSE). Contributions must be compatible with that license. Third-party material keeps its own license and notices; do not relabel it as project-owned GPL code. Record actual dependencies in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and preserve their required notices in distributions.
 
-The notice file records the locked direct JavaScript dependencies and the complete bundled PHP runtime inventory. The WordPress build verifies its Composer lock and per-file dependency lock and includes CommonMark, WikiTexVC, their source and applicable licenses/notices. Before distributing a new package, check everything actually included and provide access to its corresponding source. The current three-file Obsidian packaging does not yet perform that license packaging.
+The Obsidian build includes `LICENSE` and appends bundled runtime licenses to `THIRD_PARTY_NOTICES.md`. The WordPress build verifies its Composer lock and per-file dependency lock and includes CommonMark, WikiTexVC, their source and applicable licenses and notices. For each distribution, provide access to the corresponding source from the tagged commit and locked dependencies.
 
 ## Starting work
 
@@ -80,6 +80,6 @@ Keep shared usage, architecture and protocol knowledge in their existing documen
 
 ## Commits and releases
 
-Conventional-ish prefixes are used in history (`feat:`, `fix:`, `docs:`, `test:`, `ci:`, `chore:`). Release tags use bare numeric semantic versions such as `0.2.0` (no `v` prefix). Keep `build.mjs`, `package.json`, both `package-lock.json` version fields, `manifest.json` and `versions.json` synchronized. The existing Obsidian workflow prepares a new GitHub Draft only; it never publishes or updates an existing release. It uploads and verifies five assets: `main.js`, `manifest.json`, `styles.css`, `notepress.zip` and `SHA256SUMS.txt`. A maintainer must review and manually publish the Draft as a separate approval step.
+Release tags use bare numeric semantic versions such as `0.3.0`. Keep `build.mjs`, `package.json`, both `package-lock.json` version fields, `manifest.json`, `versions.json`, and the WordPress plugin and readme versions synchronized. The release workflow prepares a new GitHub Draft with both install ZIPs, the standalone Obsidian files, licensing notices and `SHA256SUMS.txt`. It checks the downloaded bytes against the uploaded assets. A maintainer reviews and publishes the Draft separately.
 
-Paired releases require both install packages, their metadata, protocol/capability compatibility checks, checksums and exact download readback. Extend the release workflow and license packaging before claiming that paired distribution is supported. Do not change old release assets or publish a development WordPress ZIP as a complete paired product.
+Before tagging a paired release, verify a fresh install of both packages, the Obsidian upgrade from the published version, and the matching WordPress capabilities through an isolated HTTPS site. Moving from `0.2.0` changes the author's publishing entry to the paired article view. A compatible WordPress plugin and a valid work draft are needed for that flow. Keep old release assets intact.

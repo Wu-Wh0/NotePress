@@ -1,9 +1,9 @@
 {
   "id": "notepress",
   "name": "NotePress",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "minAppVersion": "1.11.4",
-  "description": "在 Obsidian 中预览并发布文章到 WordPress。",
+  "description": "在 Obsidian 和 WordPress 之间交接 Markdown 工作稿、预览并发布。",
   "author": "",
   "isDesktopOnly": true
 }

@@ -16,7 +16,7 @@ test('selected article messages separate missing association and baseline from w
     assert.match(translate(locale, 'article.unassociated'), locale === 'en' ? /no paired association/ : /未关联/);
     assert.match(translate(locale, 'article.baseline'), locale === 'en' ? /No local common baseline/ : /无本地共同基线/);
     assert.match(translate(locale, 'article.work-matches'), locale === 'en' ? /does not mean.*unchanged/ : /不是本地未变化/);
-    assert.match(translate(locale, 'article.observation'), locale === 'en' ? /not an atomic snapshot/ : /不是原子快照/);
+    assert.match(translate(locale, 'article.observation'), locale === 'en' ? /before confirming import/ : /后，可以确认导入/);
     assert.doesNotMatch(translate(locale, 'article.failed'), /SECRET|operation_id|request_hash|stack/);
   }
 });

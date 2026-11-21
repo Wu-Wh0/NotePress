@@ -1288,15 +1288,15 @@ test('plugin metadata, npm lock and Obsidian version compatibility stay synchron
   const versions = JSON.parse(fs.readFileSync(path.join(root, 'versions.json'), 'utf8'));
 
   assert.equal(packageJson.name, 'obsidian-notepress');
-  assert.equal(packageJson.version, '0.2.0');
+  assert.equal(packageJson.version, '0.3.0');
   assert.equal(packageLock.name, packageJson.name);
   assert.equal(packageLock.packages[''].name, packageJson.name);
   assert.equal(manifest.id, 'notepress');
   assert.equal(manifest.name, 'NotePress');
-  assert.equal(manifest.version, '0.2.0');
+  assert.equal(manifest.version, packageJson.version);
   assert.equal(manifest.minAppVersion, '1.11.4');
   assert.equal(manifest.isDesktopOnly, true);
-  assert.deepEqual(versions, { '0.2.0': '1.11.4' });
+  assert.deepEqual(versions, { '0.2.0': '1.11.4', '0.3.0': manifest.minAppVersion });
   assert.equal(DEFAULT_OUTPUT, path.join(root, 'dist', 'notepress'));
   assert.equal(path.basename(`${DEFAULT_OUTPUT}.zip`), 'notepress.zip');
   assert.deepEqual(packageLock.packages[''].dependencies, packageJson.dependencies);
@@ -1339,7 +1339,7 @@ test('normal paired host bundle includes recovery but excludes the separately bu
   assert.notEqual(sha256(normalBytes), sha256(syntheticBytes));
   for (const output of [normal, synthetic]) {
     const entries = readStoredZip(`${output}.zip`);
-    assert.deepEqual([...entries.keys()].sort(), ['main.js', 'manifest.json', 'styles.css']);
+    assert.deepEqual([...entries.keys()].sort(), ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'main.js', 'manifest.json', 'styles.css']);
     for (const [name, bytes] of entries) assert.deepEqual(bytes, fs.readFileSync(path.join(output, name)));
   }
   const source = fs.readFileSync(path.join(__dirname, 'fixtures', 'paired-host-native-entry.js'), 'utf8');
@@ -1364,7 +1364,7 @@ test('real build wrapper bundles a synthetic entry and creates a deterministic o
   const options = { entryFile: fixture, outputDir };
   const first = await build(options);
 
-  assert.deepEqual(first.files.sort(), ['main.js', 'manifest.json', 'styles.css']);
+  assert.deepEqual(first.files.sort(), ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'main.js', 'manifest.json', 'styles.css']);
   assert.equal(first.archivePath, archivePath);
   const bundle = fs.readFileSync(path.join(outputDir, 'main.js'), 'utf8');
   assert.match(bundle, /synthetic-build-entry/);
@@ -1376,7 +1376,7 @@ test('real build wrapper bundles a synthetic entry and creates a deterministic o
   assert.equal(fs.readFileSync(path.join(outputDir, 'styles.css'), 'utf8'), fs.readFileSync(path.join(root, 'styles.css'), 'utf8'));
 
   const entries = readStoredZip(archivePath);
-  assert.deepEqual([...entries.keys()].sort(), ['main.js', 'manifest.json', 'styles.css']);
+  assert.deepEqual([...entries.keys()].sort(), ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'main.js', 'manifest.json', 'styles.css']);
   for (const name of entries.keys()) assert.deepEqual(entries.get(name), fs.readFileSync(path.join(outputDir, name)));
   const firstHash = sha256(fs.readFileSync(archivePath));
   const second = await build(options);

@@ -15,11 +15,27 @@ this repository. These are different installation and capability boundaries:
 | --- | --- | --- |
 | Desktop host | Local preview, original-operation recovery, and the associated-note import, handback, remote preview and publication flow | Each write targets a confirmed note or the original WordPress article. |
 | WordPress plugin | Article reads, controlled work storage, author editing, preview qualification, media, same-post publication and exact operation results | Operations require their own capabilities, bindings and guards; a read is not writing permission |
-| Release workflow | Builds and verifies an Obsidian GitHub Draft | Does not distribute the paired WordPress package or publish the Draft |
+| Release workflow | Builds both install packages and verifies a GitHub Draft's downloads | Final publication is a separate maintainer action |
 
 The paired product needs one NotePress plugin on each platform. Its runtime
 does not depend on a custom theme, another plugin or a persistent bridge.
 Developer tools and isolated integration fixtures are not author prerequisites.
+
+### Optional site renderer
+
+The proposed third surface is the site's presentation layer. Obsidian edits the
+local note, WordPress owns the work revision and publish decision, and the
+site renders a selected revision. A site running Astro can supply an explicit
+preview adapter, while an ordinary WordPress site can use the built-in preview.
+The first paired package does not require that adapter.
+
+For issue #17, use the existing Vault CSS refresh for local styling. For
+site-faithful preview, ask the site renderer for a versioned preview of the exact
+work revision. WordPress can resolve block templates and global styles on the
+server. For PHP themes and Astro components, render on the server that owns the
+theme. Reload a preview when the renderer or theme version changes. Live
+replacement of Astro components belongs to an isolated development server.
+Preserve WordPress's separate publish receipt and original-operation checks.
 
 ## Desktop entry and dependencies
 
@@ -40,8 +56,8 @@ preview views, lifecycle invalidation and the article dialog.
 | [`publisher.js`](../src/publisher.js), [`journal-store.js`](../src/journal-store.js) | Existing native REST publication/recovery machinery, retained with tests; not an enabled publication path in the paired desktop host |
 
 The desktop host constructs its preview controller with `readOnly: true` and
-closed publisher/client factories. File presence and exported low-level writer
-methods do not mean that ordinary desktop writing is enabled.
+closed publisher/client factories. In the paired host, the article dialog owns
+handback and publication through `paired-author.js`.
 
 The article path is `main → article runtime/view → paired reader → HTTPS`.
 The recovery path is `main → host runtime → paired journal/client → HTTPS`.
