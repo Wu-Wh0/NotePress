@@ -1,6 +1,6 @@
 {
   "name": "obsidian-notepress",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "description": "NotePress desktop Obsidian plugin and paired WordPress development candidate.",
   "license": "GPL-3.0-or-later",

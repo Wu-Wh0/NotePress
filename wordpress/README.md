@@ -14,8 +14,11 @@ authors upload the ZIP using WordPress's native plugin installer.
 The paired release workflow includes this ZIP alongside the desktop Obsidian
 ZIP. The published `0.2.0` release still contains only the Obsidian plugin.
 
-The plugin header declares WordPress 7.1.4 / PHP 8.3; the actual verification baseline
-is WordPress 7.1.4 / PHP 8.3.36. Other versions are unverified.
+The plugin header declares WordPress 7.1.4 / PHP 8.3. Database compatibility
+checks use WordPress 7.1.5 / PHP 8.3.36 with MySQL 8.0.46 and MariaDB 10.11.19.
+Controlled writes require a single-site WordPress installation with native
+`wpdb`, `mysqli` and InnoDB. Activation requires permission to create the
+plugin tables, including when those tables already exist.
 See the [architecture](../docs/architecture.md#wordpress-entry-and-dependencies)
 for module responsibilities and the [protocol](../docs/protocol.md) for actual
 read/write routes, permissions, fingerprints and consistency limits.

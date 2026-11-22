@@ -2,7 +2,7 @@
 
 namespace NotePress\Tests\PairedWork;
 
-use function NotePress\PairedWork\{save_work, read_work, read_operation, request_hash};
+use function NotePress\PairedWork\{save_work, read_work, read_operation, request_hash, tables};
 
 if (($argv[1] ?? '') === 'permission-meta-key') {
     $key = wp_get_current_user()->cap_key;
@@ -297,12 +297,29 @@ verify(!is_wp_error($qualified_result) && $qualified_result['schema'] === 'np-qu
 $checks[] = 'both_real_publishers_require_current_permissions_and_qualified_late_change_rolls_back_ticket';
 
 $parallel = $request_for($posts['concurrent'], 'permission-parallel');
+$target = $parallel['post'];
+$public_row = static fn() => $wpdb->get_row($wpdb->prepare("SELECT * FROM {$wpdb->posts} WHERE ID=%d", $target), ARRAY_A);
+$native_before = $public_row();
+$work_rows = static function () use ($wpdb, $target, $public_row) {
+    $rows = [$public_row(), $wpdb->get_results("SELECT * FROM {$wpdb->postmeta} WHERE post_id=$target ORDER BY meta_id", ARRAY_A)];
+    foreach (tables() + ['tickets' => \NotePress\Preview\tickets_table()] as $table) {
+        $rows[] = $wpdb->get_results("SELECT * FROM $table WHERE post_id=$target", ARRAY_A);
+        verify($wpdb->last_error === '', 'read_concurrent_business_rows');
+    }
+    return $rows;
+};
+$work_before = $work_rows();
+$current_user = wp_get_current_user();
+$authority_rows = static fn() => $wpdb->get_results($wpdb->prepare(
+    "SELECT umeta_id,meta_key,meta_value FROM {$wpdb->usermeta} WHERE user_id=%d AND meta_key IN (%s,%s)
+        ORDER BY umeta_id", $current_user->ID, $current_user->cap_key, $wpdb->prefix . 'user_level'), ARRAY_A);
+$role_before = $authority_rows();
 $writer_pipes = [];
 $writer = proc_open([PHP_BINARY, __DIR__ . '/paired-work.php', 'worker'],
     [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $writer_pipes);
 verify(is_resource($writer), 'real_permission_writer_process');
-fwrite($writer_pipes[0], wp_json_encode(['run' => $run, 'request' => $parallel, 'hold' => true, 'key_wait' => true]));
-fclose($writer_pipes[0]);
+fwrite($writer_pipes[0], wp_json_encode(['run' => $run, 'request' => $parallel, 'hold' => true,
+    'permission_barrier' => true]) . "\n");
 stream_set_timeout($writer_pipes[1], 15);
 verify(trim(fgets($writer_pipes[1])) === 'READY', 'writer_holds_current_authority_before_target_version');
 $revoker_pipes = [];
@@ -320,35 +337,72 @@ $exceptional = null;
 verify(stream_select($readable, $writable, $exceptional, 0, 200000) === 0, 'revoker_still_waiting_while_writer_holds_authority');
 $waiting = $wpdb->get_row($wpdb->prepare(
     'SELECT COMMAND,STATE FROM information_schema.PROCESSLIST WHERE ID=%d', (int) $matches[1]), ARRAY_A);
-verify($waiting && $waiting['COMMAND'] === 'Query' && $waiting['STATE'] === 'Updating' &&
-    maybe_unserialize($wpdb->get_var($wpdb->prepare(
-        "SELECT meta_value FROM {$wpdb->usermeta} WHERE user_id=%d AND meta_key=%s",
-        $actors['owner'], wp_get_current_user()->cap_key))) === ['author' => true],
+verify($waiting && $waiting['COMMAND'] === 'Query' && strcasecmp((string) $waiting['STATE'], 'updating') === 0 &&
+    $authority_rows() === $role_before,
     'actual_database_update_wait_and_old_persisted_authority_observed');
+fwrite($writer_pipes[0], "CONTINUE\n");
+fclose($writer_pipes[0]);
 $outputs = [];
-foreach ([[$writer, $writer_pipes], [$revoker_process, $revoker_pipes]] as [$process, $pipes]) {
+foreach ([[$writer, $writer_pipes], [$revoker_process, $revoker_pipes]] as $index => [$process, $pipes]) {
     $output = stream_get_contents($pipes[1]);
     $stderr = stream_get_contents($pipes[2]);
     fclose($pipes[1]);
     fclose($pipes[2]);
-    verify(proc_close($process) === 0 && $stderr === '', 'permission_parallel_clean_exit');
+    verify(proc_close($process) === 0, 'permission_parallel_worker_exit');
     $outputs[] = json_decode($output, true, 32, JSON_THROW_ON_ERROR);
+    if ($stderr !== '') {
+        fwrite(STDERR, $stderr);
+    }
+    verify($stderr === '', 'unexpected_permission_worker_error_' . $index);
 }
+$role_after = $authority_rows();
+$result = $outputs[0]['result'];
+$revocation = $outputs[1];
+verify($revocation['capability_errno'] === 0 && $revocation['roles'] === ['subscriber'] && !$revocation['can_edit'] &&
+    array_column($role_after, 'meta_value', 'meta_key') === [
+        $current_user->cap_key => maybe_serialize(['subscriber' => true]), $wpdb->prefix . 'user_level' => '0',
+    ], 'core_revocation_persisted_both_capabilities_and_user_level');
+verify($public_row() === $native_before, 'parallel_work_preserves_public_post');
+$refused = ($result['error'] ?? null) === 'notepress_internal_permission_authority_busy';
+if ($refused) {
+    verify($work_rows() === $work_before, 'contention_rolled_back_version_owner_references_ticket_and_native_row');
+} else {
+    verify(($result['schema'] ?? null) === 'np-work-result-v1' && $result['post'] === $target && $result['revision'] === 1,
+        'parallel_work_committed_on_same_post_before_core_revocation');
+}
+$committed = $state();
 try {
     $refresh();
-    verify(($outputs[0]['result']['schema'] ?? null) === 'np-work-result-v1' &&
-        $outputs[1]['roles'] === ['subscriber'] && $outputs[1]['can_edit'] === false &&
-        wp_get_current_user()->roles === ['subscriber'] && !current_user_can('edit_posts') &&
+    verify(wp_get_current_user()->roles === ['subscriber'] && !current_user_can('edit_posts') &&
         get_user_meta($actors['owner'], wp_get_current_user()->cap_key, true) === ['subscriber' => true],
-        'real_revocation_persisted_after_the_accepted_writer');
+        'revoked_authority_observed_in_fresh_core_role');
     refusal(save_work($parallel), 'binding_forbidden', 403);
+    refusal(read_operation($site, $target, $parallel['operation_id'], request_hash($parallel)), 'binding_forbidden', 403);
+    verify($state() === $committed && $public_row() === $native_before, 'revoked_original_request_preserves_committed_state');
 } finally {
     $restore();
 }
-verify(read_operation($site, $posts['concurrent'], $parallel['operation_id'], request_hash($parallel)) === $outputs[0]['result'],
-    'original_accepted_result_survives_revocation_and_explicit_restoration');
-$checks[] = 'real_core_revocation_waits_for_writer_authority_locks_and_persisted_revocation_refuses_next_request';
+$work = read_work($site, $target);
+$receipt = read_operation($site, $target, $parallel['operation_id'], request_hash($parallel));
+if ($refused) {
+    verify(!is_wp_error($work) && $work['authority']['state'] === 'unmanaged' && $work['work'] === null &&
+        !is_wp_error($receipt) && $receipt['schema'] === 'np-operation-refusal-v1' &&
+        $receipt['outcome'] === 'not-committed' && $receipt['reason'] === 'permission_authority_busy' &&
+        $receipt['request_hash'] === request_hash($parallel), 'stored_refusal_and_no_work_after_contention');
+} else {
+    verify(!is_wp_error($work) && $work['authority']['state'] === 'active' &&
+        $work['work']['revision'] === $result['revision'] && $work['work']['operation_id'] === $parallel['operation_id'] &&
+        $work['work']['content_digest'] === $result['content_digest'] && $receipt === $result,
+        'original_receipt_matches_durable_work_and_operation');
+}
+verify($state() === $committed, 'original_result_readback_has_no_writes');
+$checks[] = 'core_revocation_waits_for_locked_authority_and_persisted_revocation_refuses_original_request_and_lookup';
 
 echo wp_json_encode(['TESTONLY' => true, 'status' => 'passed', 'run' => $run,
     'site' => $site, 'actor' => $actors['owner'], 'posts' => $posts, 'images' => $images,
-    'synthetic_role' => $role_name, 'checks' => $checks]) . "\n";
+    'synthetic_role' => $role_name, 'checks' => $checks, 'concurrent_revocation' => [
+        'core' => $revocation, 'authority_before' => $role_before, 'authority_after' => $role_after,
+        'writer' => ['post' => $target, 'operation' => $parallel['operation_id'],
+            'revision' => $result['revision'] ?? null, 'error' => $result['error'] ?? null, 'receipt_schema' => $receipt['schema']],
+        'revoked_request_and_lookup_status' => 403, 'public_unchanged' => true,
+    ]]) . "\n";

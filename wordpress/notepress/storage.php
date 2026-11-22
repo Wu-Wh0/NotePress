@@ -102,9 +102,59 @@ function row($query) {
     return $result;
 }
 
+function connection_in_transaction(bool $require_autocommit = false): ?bool {
+    global $wpdb;
+    if (get_class($wpdb) !== 'wpdb' && !$wpdb instanceof TransactionDatabase) {
+        throw new Failure('database_transport_unsupported', 503);
+    }
+    $connection = $wpdb->dbh;
+    if (!$connection instanceof \mysqli) {
+        throw new Failure('database_failed', 500);
+    }
+    try {
+        $version = $connection->server_info;
+        $mariadb = str_contains($version, '-MariaDB');
+        if (!$mariadb && !preg_match('/^8\.0\.\d+(?:-0ubuntu[\d.]+)?$/D', $version)) {
+            throw new Failure('database_transport_unsupported', 503);
+        }
+        $result = @$connection->query('SELECT @@session.autocommit' . ($mariadb ? ', @@session.in_transaction' : ''));
+        $state = $result instanceof \mysqli_result ? $result->fetch_row() : null;
+        if (!in_array($state[0] ?? null, [0, 1, '0', '1'], true)) {
+            throw new Failure('database_failed', 500);
+        }
+        if ((int) $state[0] === 0 && ($require_autocommit || !$mariadb)) {
+            return null;
+        }
+        if ($mariadb) {
+            if (!in_array($state[1] ?? null, [0, 1, '0', '1'], true)) {
+                throw new Failure('database_failed', 500);
+            }
+            return (int) $state[1] === 1;
+        }
+
+        $savepoint = 'notepress_probe_' . bin2hex(random_bytes(16));
+        if (@$connection->query("SAVEPOINT $savepoint") !== true) {
+            throw new Failure('database_failed', 500);
+        }
+        try {
+            $released = @$connection->query("RELEASE SAVEPOINT $savepoint");
+        } catch (\mysqli_sql_exception $failure) {
+            $released = false;
+        }
+        if ($released === true) {
+            return true;
+        }
+        if ($connection->errno === 1305 && $connection->sqlstate === '42000') {
+            return false;
+        }
+        throw new Failure('database_failed', 500);
+    } catch (\mysqli_sql_exception | \Error $failure) {
+        throw new Failure('database_failed', 500);
+    }
+}
+
 function require_idle_connection() {
-    $session = row('SELECT @@session.in_transaction AS active, @@session.autocommit AS automatic');
-    if (!$session || (int) $session['active'] !== 0 || (int) $session['automatic'] !== 1) {
+    if (connection_in_transaction(true) !== false) {
         throw new Failure('transaction_context_unsupported', 409);
     }
 }
@@ -173,7 +223,7 @@ function require_current_permissions($expected = null) {
         throw new Failure('permission_authority_changed', 409);
     }
     if (!$wpdb instanceof TransactionDatabase || is_multisite() ||
-        (int) $wpdb->get_var('SELECT @@in_transaction') !== 1 ||
+        connection_in_transaction() !== true ||
         get_class($user) !== 'WP_User' || get_class($roles) !== 'WP_Roles' ||
         !empty($wp_user_roles) || !$roles->use_db || !$user->ID ||
         $user->get_site_id() !== $site || $roles->get_site_id() !== $site ||
@@ -189,9 +239,17 @@ function require_current_permissions($expected = null) {
     $definition = \NotePress\Snapshot\rows($wpdb->prepare(
         "SELECT option_id,option_value FROM {$wpdb->options} WHERE option_name=%s LIMIT 2 FOR UPDATE", $roles->role_key));
     $actor = row($wpdb->prepare("SELECT ID FROM {$wpdb->users} WHERE ID=%d FOR UPDATE", $user->ID));
-    $capabilities = \NotePress\Snapshot\rows($wpdb->prepare(
-        "SELECT umeta_id,meta_key,meta_value FROM {$wpdb->usermeta} WHERE user_id=%d AND meta_key=%s ORDER BY umeta_id LIMIT 2 FOR UPDATE",
-        $user->ID, $user->cap_key));
+    $nowait = $expected !== null && !str_contains($wpdb->dbh->server_info, '-MariaDB');
+    try {
+        $capabilities = \NotePress\Snapshot\rows($wpdb->prepare(
+            "SELECT umeta_id,meta_key,meta_value FROM {$wpdb->usermeta} WHERE user_id=%d AND meta_key=%s ORDER BY umeta_id LIMIT 2 FOR UPDATE" .
+                ($nowait ? ' NOWAIT' : ''), $user->ID, $user->cap_key));
+    } catch (\NotePress\Snapshot\Failure $failure) {
+        if ($nowait && $wpdb->dbh->errno === 3572) {
+            throw new Failure('permission_authority_busy', 409);
+        }
+        throw $failure;
+    }
     if (!$actor || count($definition) !== 1 || count($capabilities) !== 1 ||
         $capabilities[0]['meta_key'] !== $user->cap_key ||
         strlen($definition[0]['option_value']) > 262144 || strlen($capabilities[0]['meta_value']) > 65536) {

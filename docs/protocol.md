@@ -1011,6 +1011,14 @@ operation_id)`. It does not scan, adopt or change articles. The private
 deactivation nor uninstall removes the table, work text or existing content.
 DDL runs separately from business transactions; unsupported engines or an
 already active transaction/autocommit-off context refuse a save.
+The session check uses the native `wpdb` mysqli handle directly to avoid
+WordPress query filtering and reconnection. MariaDB reports its session
+transaction status. On MySQL 8.0, with autocommit enabled, the check creates
+and releases a randomly named savepoint. A successful release confirms an
+active transaction; only MySQL error 1305 with SQLSTATE `42000` after a
+successful `SAVEPOINT` confirms an idle session. Other errors fail closed.
+Both permission row locking and preview ticket consumption require a positive
+transaction check on the independent business connection.
 Business saves require a single-site native `wpdb` configuration (no database
 drop-in), use a separate core connection with reconnection/retry disabled, and
 always restore the caller's connection. A lost transaction cannot turn a retried
@@ -1863,6 +1871,10 @@ the old intention. The completed-operation branch also establishes this current
 authority before returning its exact historical result. Before a new COMMIT,
 the writer compares the same locked authority snapshot and current core objects
 again, then checks current object and, for publication, publication capabilities.
+On MySQL 8.0 the capability recheck uses `FOR UPDATE NOWAIT`. A conflicting
+lock refuses with `permission_authority_busy`, so a concurrent core role update
+can finish after NotePress rolls back its business changes. The writer still
+requires the original authority snapshot for a commit.
 Failure rolls back the article/work/version/reference/operation/ticket changes.
 An uncertain commit retains the existing original-operation recovery contract.
 
