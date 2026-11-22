@@ -334,7 +334,8 @@ function createPairedWordPressClient(options) {
       requireResponse(canonical(original) === canonical(request) && pairedRequestHash(prepared) === response.request_hash);
       return response;
     },
-    async getPreview(value) {
+    async getPreview(value, mode = 'builtin') {
+      requireInput(mode === 'builtin' || mode === 'theme');
       const request = copy(value);
       const current = await identity();
       requireInput(keys(request, ['schema', 'site', 'actor', 'post', 'writer_epoch', 'revision',
@@ -343,10 +344,14 @@ function createPairedWordPressClient(options) {
         integer(request.writer_epoch, 1) && integer(request.revision, 1) &&
         OPERATION.test(request.work_operation) && BASE.test(request.base) && CONTENT.test(request.content_digest));
       const response = await requestJson({ route: route(`posts/${request.post}/preview`),
-        method: 'POST', jsonBody: request });
+        method: 'POST', jsonBody: request, previewMode: mode });
       const preview = response?.preview;
       requireResponse(response?.schema === 'np-http-preview-v1' && response.document_version === 'np-preview-document-v1' &&
         response.write_authorized === false && typeof response.document === 'string' &&
+        (response.display_mode === undefined || (mode === 'theme' &&
+          ['theme', 'builtin'].includes(response.display_mode) && typeof response.display_notice === 'string' &&
+          response.display_notice.length > 0 && response.display_notice.length <= 1024 &&
+          response.document.length <= 2097152)) &&
         preview?.schema === 'np-preview-v1' && typeof preview.html === 'string' &&
         typeof preview.receipt === 'string' && plain(preview.claims) &&
         ['site', 'actor', 'post', 'writer_epoch', 'revision', 'work_operation', 'base', 'content_digest']

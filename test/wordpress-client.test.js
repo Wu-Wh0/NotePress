@@ -1042,10 +1042,13 @@ test('paired explicit write actions use their controlled routes, methods and ori
 
 test('paired preview checks frozen claims and HTML hash and abort never dispatches a following write', async t => {
   let corrupt = false;
-  const fixture = await pairedFixture(t, ({ res, body }) => {
+  let display = {};
+  let requestedMode;
+  const fixture = await pairedFixture(t, ({ req, res, body }) => {
+    requestedMode = req.headers['x-notepress-preview'];
     const html = '<p>SIMULATED</p>';
     sendJson(res, 200, { schema: 'np-http-preview-v1', document_version: 'np-preview-document-v1',
-      document: '<!doctype html><html></html>', write_authorized: false, preview: {
+      document: '<!doctype html><html></html>', write_authorized: false, ...display, preview: {
         schema: 'np-preview-v1', receipt: 'synthetic', html, claims: { ...body,
           post: corrupt ? 42 : body.post, html_hash: crypto.createHash('sha256').update(html).digest('hex') },
       } });
@@ -1055,8 +1058,14 @@ test('paired preview checks frozen claims and HTML hash and abort never dispatch
     revision: 1, work_operation: 'synthetic:work', base: workRequest(site.id).base,
     content_digest: workRequest(site.id).expected_content_digest };
   assert.equal((await fixture.client.getPreview(request)).preview.html, '<p>SIMULATED</p>');
-  corrupt = true;
+  assert.equal(requestedMode, undefined);
+  assert.equal((await fixture.client.getPreview(request, 'theme')).display_mode, undefined);
+  assert.equal(requestedMode, 'theme');
+  display = { display_mode: 'theme', display_notice: 'Active theme' };
+  assert.equal((await fixture.client.getPreview(request, 'theme')).display_mode, 'theme');
   await assert.rejects(fixture.client.getPreview(request), error => error.code === 'INVALID_RESPONSE');
+  corrupt = true;
+  await assert.rejects(fixture.client.getPreview(request, 'theme'), error => error.code === 'INVALID_RESPONSE');
   const abort = new AbortController();
   const abortedClient = createPairedWordPressClient({ ...baseClientOptions(fixture.siteUrl, fixture.clientOptions),
     signal: abort.signal });

@@ -89,7 +89,22 @@ For old-site image URLs or root-relative `/images/` paths, deliberately move the
 
 ### Local preview CSS
 
-Set **Local preview CSS** to a Vault-relative path such as `styles/blog.css`, or leave it blank for the built-in style. CSS affects only the preview and is never uploaded. Changes refresh locally; invalid or missing files fall back to the built-in style with a warning.
+Create `styles/blog.css` in the Vault and paste in this example. In **Settings → NotePress → Local preview CSS**, enter `styles/blog.css`. Run **Open blog preview** to see the lavender background and article border. Clear the setting to restore the built-in style. Saved file changes refresh locally, and invalid or missing files fall back with a warning.
+
+```css
+body {
+  background: #f4e5f5;
+  color: #3d2045;
+}
+
+article {
+  max-width: 36rem;
+  border-inline-start: 4px solid #8a4b93;
+  padding-inline-start: 1rem;
+}
+```
+
+Vault CSS applies only to the Obsidian local preview, including edits awaiting handback. Site preview, work drafts and published content are independent of the file. See the [single-post template example](wordpress/README.md#custom-single-post-template) for WordPress layout and styles.
 
 Files must be non-hidden, non-linked CSS files inside the vault and at most 128 KiB. External resource references (`@import`, `url()`, `image-set()`), CSS escapes, and `<` are unsupported. Bundled offline formula fonts remain available.
 
@@ -145,6 +160,12 @@ In Obsidian, run **Select article and check**. The first page loads automaticall
 Adopting or merging the body during import saves verified WordPress images beside the note. If an image is unavailable, the import preserves the reference and lists it in the result. If the note was written but the association failed to save, select that note once it appears in the Vault and confirm again. Associations use Vault-relative paths.
 
 Open the associated note and run **Check current note article association** to check both sides automatically. Review a one-sided change before adopting the WordPress body or handing back the local body. If both sides changed, the dialog preserves both and blocks handback and publication. Handback keeps the work draft's title, excerpt and terms. After verifying the handback, the dialog loads the preview for that revision. You can also request a preview when both sides already match. Review it and confirm publication to the article ID shown. If a write's outcome is uncertain, use **Check the original operation result** before continuing.
+
+Paste PNG or JPEG screenshots into the associated note as usual. The check lists the files to upload. **Confirm upload and hand back work draft** uploads them to the linked article and saves the draft. Repeated references share one WordPress attachment, and the note keeps its local links. The check flags remote images. If an upload result is uncertain, check the original operation and confirm handback again. The confirmed attachments are reused.
+
+For an associated screenshot draft, paste the image, run **Check current note article association**, review the uploads and confirm handback. Then open **Active block theme preview** and verify the saved revision and images. Use **Refresh site preview** after saving site style changes. Publication requires its own confirmation. The preview explains why an unsupported theme or block triggers built-in fallback.
+
+Local preview uses image files in the Vault. A raw `notepress-media:` reference copied from the WordPress draft is unsupported in local preview. Normal screenshot handback keeps the original local links, and import rewrites references for images it successfully retrieves.
 
 An article-list check is an observation based on two separate reads. Local import, associated-note checks, handback and publication have their own confirmations and version checks.
 

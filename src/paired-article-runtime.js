@@ -185,15 +185,17 @@ function createPairedArticleRuntime({
         if (!journal) throw importError('IMPORT_STORAGE');
         const association = await store();
         const dependencies = { client: writer, notes, association, journal, requireCurrent,
-          origin: new URL(settings.siteUrl).origin };
-        const outcome = await runAuthorAction({ ...dependencies, action, previous: author, binding });
+          origin: new URL(settings.siteUrl).origin, uploadAllowed: probed.capabilities?.upload_files === true };
+        const outcome = await runAuthorAction({ ...dependencies, action, previous: author, binding,
+          previewMode: argument });
         requireCurrent();
         author = outcome.state;
         binding = Object.freeze(outcome.binding);
         if (action === 'author-save' && author.status === 'saved') {
           const saved = author;
           try {
-            const next = await runAuthorAction({ ...dependencies, action: 'author-preview', previous: saved, binding });
+            const next = await runAuthorAction({ ...dependencies, action: 'author-preview', previous: saved, binding,
+              previewMode: argument });
             requireCurrent();
             author = next.state.status === 'preview' ? { ...next.state, handbackVerified: true } :
               { ...saved, previewFailed: true };
@@ -405,11 +407,12 @@ function createPairedArticleRuntime({
     checkSelected: () => run('check'),
     loadBinding: () => run('load-binding'),
     checkBinding: () => run(getAuthorJournal ? 'author-check' : 'check-binding'),
-    authorAction(kind, reviewed) {
-      if (author !== reviewed || !['adopt', 'save', 'preview', 'publish', 'recover'].includes(kind)) {
+    authorAction(kind, reviewed, previewMode = 'builtin') {
+      if (author !== reviewed || !['adopt', 'save', 'preview', 'publish', 'recover', 'abandon-upload'].includes(kind) ||
+          !['builtin', 'theme'].includes(previewMode)) {
         return Promise.resolve({ status: 'stale' });
       }
-      return run(`author-${kind}`);
+      return run(`author-${kind}`, previewMode);
     },
     prepare: (kind, target) => run('prepare', { kind, target }),
     confirm(confirmedPlan, choice, body) {

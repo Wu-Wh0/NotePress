@@ -568,7 +568,8 @@ class NativeWordPressPlugin extends Plugin {
         picker.open();
       } : null,
       createRuntime: () => createPairedArticleRuntime({
-        notes: createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow, root, safeEntry: inspectSafeEntry }),
+        notes: createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow, root, safeEntry: inspectSafeEntry,
+          resolveImage: (reference, notePath) => this.app.metadataCache.getFirstLinkpathDest(reference, notePath) }),
         getStore: async () => {
           const directory = await this.getPairedDataDirectory('association');
           return directory && createAssociationStore(directory, ownerWindow?.navigator?.locks);

@@ -145,7 +145,7 @@ function decode_claims($payload) {
     return $claims;
 }
 
-function issue($request) {
+function issue($request, &$display_content = null) {
     global $wpdb;
     $previous = $wpdb->suppress_errors(true);
     try {
@@ -165,6 +165,7 @@ function issue($request) {
         if (key() !== $key) {
             throw new Failure('preview_key_changed', 409);
         }
+        $display_content = $content;
         return ['schema' => 'np-preview-v1', 'receipt' => sign($claims, $key['value']),
             'claims' => $claims, 'html' => $content->html, 'formulas' => $content->formulas,
             'configuration' => $configuration, 'write_authorized' => false];

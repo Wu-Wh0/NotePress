@@ -1,7 +1,7 @@
 === NotePress ===
 Requires at least: 7.1.4
 Requires PHP: 8.3
-Stable tag: 0.3.1
+Stable tag: 0.3.2
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -9,6 +9,12 @@ Paired with the desktop Obsidian NotePress plugin. Use the WordPress writing pag
 to prepare a Markdown work draft for import, handback, preview and same-ID publication.
 Verified environment baseline: WordPress 7.1.4 / PHP 8.3.36.
 Older and newer environments have not been verified.
+
+== Changelog ==
+= 0.3.2 =
+* Hand back an Obsidian work draft with pasted PNG or JPEG images to the original article.
+* Preview saved work in the active block theme's supported single-post layout in WordPress and Obsidian.
+* Refresh the site preview manually after template or style changes. Unsupported templates use the built-in preview with a reason.
 
 The selected-article HTTP media entry creates one request-bound PNG/JPEG image.
 It requires current article edit and upload rights, not publication rights.

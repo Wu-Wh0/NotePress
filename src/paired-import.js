@@ -89,6 +89,8 @@ function createAssociationStore(directory, locks) {
       positive(entry.epoch) && CONTENT.test(entry.workDigest) && HASH.test(entry.remoteBody) && HASH.test(entry.localBody) &&
       (entry.checkpoint === undefined || (positive(entry.checkpoint?.revision) && positive(entry.checkpoint.epoch) &&
         CONTENT.test(entry.checkpoint.workDigest) && HASH.test(entry.checkpoint.localBody))) &&
+      (entry.uploads === undefined || (entry.uploads && Object.getPrototypeOf(entry.uploads) === Object.prototype &&
+        Object.entries(entry.uploads).every(([hash, id]) => HASH.test(hash) && positive(id)))) &&
       (entry.media === undefined || (Array.isArray(entry.media) && entry.media.length <= 32 &&
         new Set(entry.media.map(item => item?.id)).size === entry.media.length &&
         entry.media.every(item => positive(item?.id) && typeof item.target === 'string' &&
@@ -107,8 +109,9 @@ function createAssociationStore(directory, locks) {
       return locks.request(lock, { mode: 'exclusive', ifAvailable: true }, async lease => {
         if (!lease) refuse('IMPORT_BUSY');
         await journalFiles.checkDirectory(directory, true);
-        const prior = await read();
+        let prior = await read();
         return action(prior.entries, (binding, replace = null) => {
+          const expected = prior;
           if (replace && (!prior.entries.includes(replace) || ['site', 'actor', 'post', 'notePath']
             .some(key => replace[key] !== binding[key]))) refuse('IMPORT_STORAGE');
           const entries = replace ? prior.entries.map(entry => entry === replace ? binding : entry) : [...prior.entries, binding];
@@ -124,9 +127,11 @@ function createAssociationStore(directory, locks) {
               await handle.close();
               handle = null;
               const current = (await read()).bytes;
-              if (prior.bytes === null ? current !== null : !current?.equals(prior.bytes)) refuse('IMPORT_STORAGE');
+              if (expected.bytes === null ? current !== null : !current?.equals(expected.bytes)) refuse('IMPORT_STORAGE');
               await fs.rename(temp, file);
-              if (!(await read()).bytes?.equals(bytes)) refuse('IMPORT_STORAGE');
+              const updated = await read();
+              if (!updated.bytes?.equals(bytes)) refuse('IMPORT_STORAGE');
+              prior = { bytes: updated.bytes, entries };
             } finally {
               if (handle) await handle.close().catch(() => {});
               await fs.unlink(temp).catch(() => {});

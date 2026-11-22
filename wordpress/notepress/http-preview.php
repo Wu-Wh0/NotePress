@@ -210,7 +210,280 @@ function write_work($request) {
     }
 }
 
-function document($preview) {
+final class ThemePreviewUnavailable extends \RuntimeException {}
+
+function theme_template($theme, $slug, $part = false) {
+    global $wpdb;
+    if (!preg_match('/\A[a-z0-9_%\-]{1,180}\z/D', $slug)) {
+        throw new ThemePreviewUnavailable('模板名称不受支持。');
+    }
+    $type = $part ? 'wp_template_part' : 'wp_template';
+    $limit = 65536;
+    $stored = $wpdb->get_col($wpdb->prepare(
+        "SELECT DISTINCT p.ID, LEFT(CAST(p.post_content AS BINARY), %d) AS content FROM {$wpdb->posts} p
+        JOIN {$wpdb->term_relationships} tr ON tr.object_id = p.ID
+        JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
+        JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
+        WHERE p.post_name = %s AND p.post_type = %s AND p.post_status = 'publish' AND p.post_password = ''
+        AND tt.taxonomy = 'wp_theme' AND BINARY t.name = %s LIMIT 2",
+        $limit + 1, $slug, $type, $theme->get_stylesheet()
+    ), 1);
+    if ($wpdb->last_error || count($stored) > 1) {
+        throw new ThemePreviewUnavailable('无法确定活动模板。');
+    }
+    if ($stored) {
+        $source = $stored[0];
+    } else {
+        $source = null;
+        $directories = $part ? ['parts', 'block-template-parts'] : ['templates', 'block-templates'];
+        foreach (array_unique([$theme->get_stylesheet_directory(), $theme->get_template_directory()]) as $root) {
+            foreach ($directories as $directory) {
+                $path = realpath($root . '/' . $directory . '/' . $slug . '.html');
+                if ($path === false) {
+                    continue;
+                }
+                $root_path = realpath($root);
+                if ($root_path === false || !str_starts_with($path, $root_path . DIRECTORY_SEPARATOR) ||
+                    !is_file($path) || !is_readable($path)) {
+                    throw new ThemePreviewUnavailable('无法读取活动模板。');
+                }
+                $source = file_get_contents($path, false, null, 0, $limit + 1);
+                break 2;
+            }
+        }
+    }
+    if ($source !== null && (!is_string($source) || strlen($source) > $limit)) {
+        throw new ThemePreviewUnavailable('模板超出预览限制。');
+    }
+    return $source;
+}
+
+function theme_styles_data($data) {
+    unset($data['css'], $data['backgroundImage']);
+    foreach ($data as &$value) {
+        if (is_array($value)) {
+            $value = theme_styles_data($value);
+        }
+    }
+    return $data;
+}
+
+function theme_css_allowed($css) {
+    return !str_contains($css, '<') && !str_contains($css, '\\') &&
+        !preg_match('/@import|(?:url|src|image(?:-set)?)\s*\(/i', $css);
+}
+
+function theme_attributes($name, $attrs) {
+    $classes = [$name];
+    foreach (['className', 'align', 'fontSize', 'textAlign', 'textColor', 'backgroundColor'] as $key) {
+        if (!isset($attrs[$key]) || !is_string($attrs[$key]) ||
+            !preg_match('/\A[a-zA-Z0-9_\- ]{1,160}\z/D', $attrs[$key])) {
+            continue;
+        }
+        $value = $attrs[$key];
+        $classes[] = match ($key) {
+            'className' => $value, 'align' => 'align' . $value,
+            'fontSize' => "has-$value-font-size", 'textAlign' => "has-text-align-$value",
+            'textColor' => "has-text-color has-$value-color", 'backgroundColor' => "has-background has-$value-background-color",
+        };
+    }
+    $layout = $attrs['layout']['type'] ?? '';
+    $inline = '';
+    if (in_array($layout, ['constrained', 'flow', 'flex'], true)) {
+        $classes[] = 'is-layout-' . $layout;
+        $classes[] = $name . '-is-layout-' . $layout;
+        if ($layout === 'flex' && ($attrs['layout']['orientation'] ?? '') === 'vertical') {
+            $inline .= 'flex-direction:column;';
+        }
+        $justify = $attrs['layout']['justifyContent'] ?? '';
+        if ($layout === 'flex' && in_array($justify, ['left', 'right', 'center', 'space-between'], true)) {
+            $inline .= 'justify-content:' . $justify . ';';
+        }
+    }
+    $style = $attrs['style'] ?? [];
+    if (is_array($style) && $style) {
+        $safe = theme_styles_data($style);
+        $compiled = wp_style_engine_get_styles($safe)['css'] ?? '';
+        if (theme_css_allowed($compiled)) {
+            $inline .= safecss_filter_attr($compiled);
+        }
+    }
+    return ' class="' . esc_attr(implode(' ', $classes)) . '"' .
+        ($inline === '' ? '' : ' style="' . esc_attr($inline) . '"');
+}
+
+function theme_omits_stock_block($theme, $name, $attrs, $parts) {
+    if ($theme->get_stylesheet() !== 'twentytwentyfive') {
+        return false;
+    }
+    if (!$parts && in_array($name, ['core/post-featured-image', 'core/post-terms'], true)) {
+        return true;
+    }
+    if ($name !== 'core/pattern') {
+        return false;
+    }
+    $slug = $attrs['slug'] ?? '';
+    if (!$parts) {
+        return in_array($slug, ['twentytwentyfive/hidden-written-by', 'twentytwentyfive/post-navigation',
+            'twentytwentyfive/comments', 'twentytwentyfive/more-posts'], true);
+    }
+    return $parts === ['header'] && $slug === 'twentytwentyfive/header' ||
+        $parts === ['footer'] && $slug === 'twentytwentyfive/footer';
+}
+
+function theme_blocks($blocks, $theme, $article, &$budget, $depth = 0, $parts = []) {
+    if ($depth > 16) {
+        throw new ThemePreviewUnavailable('模板嵌套过深。');
+    }
+    $html = '';
+    foreach ($blocks as $block) {
+        if (++$budget['blocks'] > 256) {
+            throw new ThemePreviewUnavailable('模板区块过多。');
+        }
+        $name = $block['blockName'];
+        $attrs = $block['attrs'] ?? [];
+        $inner = $block['innerBlocks'];
+        if ($name === null && trim($block['innerHTML']) === '') {
+            continue;
+        }
+        if (!empty($attrs['metadata']['bindings'])) {
+            throw new ThemePreviewUnavailable('模板使用了动态数据绑定。');
+        }
+        if (!$inner && trim($block['innerHTML']) === '' && theme_omits_stock_block($theme, $name, $attrs, $parts)) {
+            $budget['omitted']++;
+            continue;
+        }
+        if ($name === 'core/template-part' && !$inner && trim($block['innerHTML']) === '') {
+            $slug = $attrs['slug'] ?? '';
+            if (!is_string($slug) || !is_string($attrs['theme'] ?? '') ||
+                (isset($attrs['theme']) && $attrs['theme'] !== $theme->get_stylesheet()) ||
+                count($parts) >= 4 || in_array($slug, $parts, true)) {
+                throw new ThemePreviewUnavailable('模板部件引用不受支持。');
+            }
+            $source = theme_template($theme, $slug, true);
+            if ($source === null) {
+                throw new ThemePreviewUnavailable('缺少模板部件。');
+            }
+            $budget['bytes'] += strlen($source);
+            if ($budget['bytes'] > 262144) {
+                throw new ThemePreviewUnavailable('模板超出预览限制。');
+            }
+            $tag = $attrs['tagName'] ?? 'div';
+            if (!in_array($tag, ['div', 'header', 'footer', 'section', 'aside'], true)) {
+                throw new ThemePreviewUnavailable('模板部件结构不受支持。');
+            }
+            $before = $budget['omitted'];
+            $children = theme_blocks((new \WP_Block_Parser())->parse($source), $theme, $article, $budget, $depth + 1, [...$parts, $slug]);
+            if ($children !== '' || $before === $budget['omitted']) {
+                $html .= '<' . $tag . ' class="wp-block-template-part">' . $children . '</' . $tag . '>';
+            }
+            continue;
+        }
+        if (in_array($name, ['core/group', 'core/columns', 'core/column'], true)) {
+            $tag = $attrs['tagName'] ?? 'div';
+            if (!in_array($tag, ['div', 'main', 'article', 'section', 'header', 'footer', 'aside'], true) ||
+                !preg_match('~\A\s*<' . $tag . '(?:\s[^<>]*)?>\s*</' . $tag . '>\s*\z~iD', $block['innerHTML'])) {
+                throw new ThemePreviewUnavailable('模板容器结构不受支持。');
+            }
+            $before = $budget['omitted'];
+            $children = theme_blocks($inner, $theme, $article, $budget, $depth + 1, $parts);
+            if ($children !== '' || $before === $budget['omitted']) {
+                $html .= '<' . $tag . theme_attributes('wp-block-' . substr($name, 5), $attrs) . '>' . $children . '</' . $tag . '>';
+            }
+            continue;
+        }
+        if (in_array($name, ['core/post-title', 'core/post-content'], true) && !$inner &&
+            trim($block['innerHTML']) === '' && !$parts) {
+            if ($name === 'core/post-title') {
+                if (++$budget['titles'] > 1) {
+                    throw new ThemePreviewUnavailable('单篇模板包含多个标题区块。');
+                }
+                $level = $attrs['level'] ?? 2;
+                $tag = 'h' . (in_array($level, [1, 2, 3, 4, 5, 6], true) ? $level : 2);
+                $html .= '<' . $tag . theme_attributes('wp-block-post-title', $attrs) . '>' .
+                    esc_html($article['title']) . '</' . $tag . '>';
+            } else {
+                if (++$budget['bodies'] > 1) {
+                    throw new ThemePreviewUnavailable('单篇模板包含多个正文区块。');
+                }
+                $html .= '<div' . theme_attributes('wp-block-post-content', $attrs) . '>' . $article['body'] . '</div>';
+            }
+            continue;
+        }
+        if (in_array($name, ['core/paragraph', 'core/heading'], true) && !$inner &&
+            preg_match('~\A\s*<(p|h[1-6])(?:\s[^<>]*)?>(.*)</\1>\s*\z~isD', $block['innerHTML'], $text) &&
+            !preg_match('/\[(?!\[)[\/a-zA-Z]/', $text[2])) {
+            $inlines = array_fill_keys(['strong', 'em', 'b', 'i', 'code', 'br', 's', 'a', 'span', 'sup', 'sub'], []);
+            if (wp_kses($text[2], ['a' => ['href' => true]] + $inlines) === $text[2]) {
+                $tag = strtolower($text[1]);
+                $html .= '<' . $tag . theme_attributes('wp-block-' . substr($name, 5), $attrs) . '>' .
+                    wp_kses($text[2], $inlines) . '</' . $tag . '>';
+                continue;
+            }
+        }
+        $label = is_string($name) && preg_match('~\A[a-z0-9/_-]{1,80}\z~D', $name) ? "（{$name}）" : '';
+        throw new ThemePreviewUnavailable("模板包含不支持的区块或结构{$label}。");
+    }
+    return $html;
+}
+
+function theme_document($body, $content, $post_id) {
+    $theme = wp_get_theme();
+    if (!$theme->exists() || !$theme->is_block_theme()) {
+        throw new ThemePreviewUnavailable('活动主题不是可用的区块主题。');
+    }
+    $assigned = get_page_template_slug($post_id);
+    $slug = get_post_field('post_name', $post_id, 'raw');
+    $candidates = $assigned ? [$assigned] :
+        array_filter([$slug === '' ? null : 'single-post-' . $slug, 'single-post', 'single', 'singular']);
+    $source = null;
+    foreach ($candidates as $candidate) {
+        $source = theme_template($theme, $candidate);
+        if ($source !== null) {
+            break;
+        }
+    }
+    if ($source === null) {
+        throw new ThemePreviewUnavailable('缺少可用的单篇模板。');
+    }
+    $captions = [];
+    foreach ($content->media as $media) {
+        if (trim($media->caption) !== '') {
+            $captions[$media->source->url] = mb_strcut(wp_strip_all_tags($media->caption), 0, 2048, 'UTF-8');
+        }
+    }
+    $caption_bytes = 0;
+    $body = preg_replace_callback('~<p>(<img\b[^<>]*>)</p>~i', static function ($match) use ($captions, &$caption_bytes) {
+        $image = new \WP_HTML_Tag_Processor($match[1]);
+        $image->next_tag('IMG');
+        $caption = esc_html($captions[$image->get_attribute('src')] ?? '');
+        $caption_bytes += strlen($caption);
+        if ($caption_bytes > 262144) {
+            throw new ThemePreviewUnavailable('图注超出预览限制。');
+        }
+        return '<figure class="wp-block-image">' . $match[1] .
+            ($caption === '' ? '' : '<figcaption class="wp-element-caption">' . $caption . '</figcaption>') .
+            '</figure>';
+    }, $body);
+    $budget = ['blocks' => 0, 'titles' => 0, 'bodies' => 0, 'omitted' => 0, 'bytes' => strlen($source)];
+    $html = theme_blocks((new \WP_Block_Parser())->parse($source), $theme,
+        ['title' => $content->title, 'body' => $body], $budget);
+    if ($budget['titles'] !== 1 || $budget['bodies'] !== 1) {
+        throw new ThemePreviewUnavailable('单篇模板需要一个文章标题和一个正文区块。');
+    }
+    $data = \WP_Theme_JSON_Resolver::get_merged_data()->get_raw_data();
+    $styles = new \WP_Theme_JSON(theme_styles_data($data));
+    $css = $styles->get_stylesheet(['variables', 'styles', 'presets'], ['default', 'theme', 'custom']);
+    if (strlen($css) > 262144 || strlen($html) > 1700000 || !theme_css_allowed($css)) {
+        throw new ThemePreviewUnavailable('主题样式或预览尺寸超出支持范围。');
+    }
+    $css .= '.wp-block-post-content img,.wp-block-image img{max-width:100%;height:auto}' .
+        '.wp-block-image{margin-inline:0}.wp-block-columns{display:flex;gap:var(--wp--style--block-gap,1em);flex-wrap:wrap}' .
+        '.wp-block-column{min-width:0;flex:1}';
+    return ['<div class="wp-site-blocks">' . $html . '</div>', $css, $theme->get('Name'), $budget['omitted']];
+}
+
+function document($preview, $theme_content = null, &$display_notice = null, &$display_mode = null) {
     $configuration = $preview['configuration'];
     if (!keys_equal($configuration, ['assets', 'connections', 'frames', 'image_urls', 'math', 'navigation', 'schema', 'scripts']) ||
         $configuration['schema'] !== 'np-preview-display-v1' || $configuration['scripts'] !== 'none' ||
@@ -242,12 +515,27 @@ function document($preview) {
             throw new Failure('preview_image_policy_unavailable', 409);
         }
     }
+    $body = $processor->get_updated_html();
+    $css = '';
+    $display_mode = 'builtin';
+    if ($theme_content !== null) {
+        try {
+            [$body, $css, $name, $omitted] = theme_document($body, $theme_content, $preview['claims']['post']);
+            $display_mode = 'theme';
+            $display_notice = '活动区块主题预览 · ' . $name . ($omitted ? '（仅文章区，已略过站点外围区块）' : '');
+        } catch (ThemePreviewUnavailable $failure) {
+            $display_notice = '内置预览。' . $failure->getMessage();
+        } catch (\Throwable $failure) {
+            $display_notice = '内置预览。暂时无法读取活动主题。';
+        }
+    }
     $images = $configuration['image_urls'] ? implode(' ', $configuration['image_urls']) : "'none'";
-    $policy = "default-src 'none'; script-src 'none'; style-src 'none'; img-src $images; " .
+    $styles = $css === '' ? "'none'" : "'unsafe-inline'";
+    $policy = "default-src 'none'; script-src 'none'; style-src $styles; img-src $images; " .
         "frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' .
-        esc_attr($policy) . '"><meta name="referrer" content="no-referrer"><title>NotePress 预览</title></head><body>' .
-        $processor->get_updated_html() . '</body></html>';
+        esc_attr($policy) . '"><meta name="referrer" content="no-referrer"><title>NotePress 预览</title>' .
+        ($css === '' ? '' : '<style>' . $css . '</style>') . '</head><body>' . $body . '</body></html>';
 }
 
 function preview($request) {
@@ -261,10 +549,12 @@ function preview($request) {
             $input['post'] !== (int) $request->get_url_params()['id']) {
             throw new Failure('binding_forbidden', 403);
         }
-        $preview = checked(\NotePress\Preview\issue($input));
+        $preview = checked(\NotePress\Preview\issue($input, $content));
+        $theme = $request->get_header('X-NotePress-Preview') === 'theme';
+        $document = document($preview, $theme ? $content : null, $notice, $mode);
         return ['schema' => 'np-http-preview-v1', 'preview' => $preview,
-            'document_version' => 'np-preview-document-v1', 'document' => document($preview),
-            'write_authorized' => false];
+            'document_version' => 'np-preview-document-v1', 'document' => $document,
+            'write_authorized' => false] + ($theme ? ['display_mode' => $mode, 'display_notice' => $notice] : []);
     } catch (\Throwable $failure) {
         return $failure instanceof \NotePress\PairedWork\ValidationFailure ?
             $failure->error : \NotePress\Storage\error($failure);
@@ -346,7 +636,8 @@ function page() {
         '<details><summary>解除管理</summary><p>保留服务器工作稿和历史，恢复原生编辑。未保存输入仍只在此页面。</p>' .
         '<button type="button" class="button" id="notepress-author-release" disabled>解除当前管理</button></details>' .
         '<h2>预览与发布</h2><p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
-        '<p><button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button></p>' .
+        '<p><button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button> ' .
+        '<label><input type="checkbox" id="notepress-preview-theme"> 使用活动区块主题</label></p>' .
         '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe>' .
         '<p class="notepress-author-actions"><button type="button" class="button button-primary" id="notepress-author-publish" disabled>发布到原文章</button> ' .
         '<a id="notepress-public-link" hidden>查看已核实的公开文章</a></p></div>';

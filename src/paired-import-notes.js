@@ -5,7 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { refuse, validPath } = require('./paired-import');
 
-function createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow, safeEntry, root }) {
+function createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow, safeEntry, root, resolveImage }) {
   const samePath = (left, right) => process.platform === 'win32'
     ? left.toLowerCase() === right.toLowerCase() : left === right;
 
@@ -21,9 +21,10 @@ function createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow,
     const leaves = [];
     workspace.iterateAllLeaves(leaf => {
       const state = leaf.getViewState();
+      if (state.type !== 'markdown' && !(leaf.view instanceof MarkdownView)) return;
       const knownPath = leaf.view?.file?.path ?? state.state?.file;
       if (typeof knownPath === 'string' && samePath(knownPath, file.path)) leaves.push(leaf);
-      else if (state.type === 'markdown' && typeof knownPath !== 'string') refuse('IMPORT_VIEW');
+      else if (typeof knownPath !== 'string') refuse('IMPORT_VIEW');
     });
     if (!leaves.length) return null;
     const leaf = leaves[0];
@@ -120,6 +121,57 @@ function createImportNotes({ vault, workspace, TFile, MarkdownView, ownerWindow,
         if (!info?.isFile() || info.size > 5 * 1024 * 1024) return false;
         return crypto.createHash('sha256').update(await fs.readFile(absolute)).digest('hex') === hash;
       } catch { return false; }
+    },
+    async readHandbackImage(notePath, reference) {
+      const extension = path.posix.extname(reference).toLowerCase();
+      const mime = extension === '.png' ? 'image/png' :
+        ['.jpg', '.jpeg'].includes(extension) ? 'image/jpeg' : null;
+      if (!mime) return { reason: 'unsupported' };
+      let file;
+      if (reference.includes('/')) {
+        const relative = path.posix.normalize(path.posix.join(path.posix.dirname(notePath), reference));
+        const candidates = [relative, reference].filter(validPath).map(candidate => vault.getAbstractFileByPath(candidate));
+        const matches = [...new Set(candidates.filter(candidate => candidate instanceof TFile))];
+        if (matches.length > 1) return { reason: 'ambiguous' };
+        [file] = matches;
+      } else {
+        if (!validPath(reference)) return { reason: 'unsupported' };
+        const matches = vault.getFiles().filter(candidate => samePath(candidate.name, reference));
+        if (matches.length > 1) return { reason: 'ambiguous' };
+        file = resolveImage(reference, notePath);
+        if (file !== matches[0]) return { reason: 'missing' };
+      }
+      if (!(file instanceof TFile) || !root || !validPath(file.path)) return { reason: 'missing' };
+      const absolute = path.join(root, file.path);
+      try {
+        const before = await safeEntry(absolute, root);
+        if (!before?.isFile()) return { reason: 'missing' };
+        if (before.size > 5 * 1024 * 1024) return { reason: 'limit' };
+        const handle = await fs.open(absolute, 'r');
+        try {
+          const opened = await handle.stat();
+          const matches = info => info?.isFile() && info.ino === before.ino && info.dev === before.dev &&
+            info.size === before.size && info.mtimeMs === before.mtimeMs;
+          if (!matches(opened)) return { reason: 'changed' };
+          const bytes = Buffer.alloc(before.size);
+          let offset = 0;
+          while (offset < bytes.length) {
+            const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+            if (!bytesRead) return { reason: 'changed' };
+            offset += bytesRead;
+          }
+          if (!matches(await safeEntry(absolute, root)) || vault.getAbstractFileByPath(file.path) !== file) {
+            return { reason: 'changed' };
+          }
+          if (!(mime === 'image/png' ? bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' :
+            bytes.subarray(0, 3).toString('hex') === 'ffd8ff')) return { reason: 'unsupported' };
+          return { path: file.path, bytes, mime };
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        return { reason: 'missing' };
+      }
     },
   };
 }

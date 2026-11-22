@@ -209,6 +209,10 @@ if (($argv[1] ?? '') === 'http-preview') {
     require __DIR__ . '/http-preview.php';
     exit;
 }
+if (($argv[1] ?? '') === 'theme-preview') {
+    require __DIR__ . '/theme-preview.php';
+    exit;
+}
 if (($argv[1] ?? '') === 'http-writer') {
     require __DIR__ . '/http-writer.php';
     exit;

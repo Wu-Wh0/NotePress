@@ -21,6 +21,72 @@ for module responsibilities and the [protocol](../docs/protocol.md) for actual
 read/write routes, permissions, fingerprints and consistency limits.
 Activation, deactivation and uninstall do not adopt articles or delete their data.
 
+## Active Theme Preview
+
+On the NotePress writing page, save and check the current Markdown draft.
+Select **使用活动区块主题** and click **检查并预览**. Click it again after saving
+template, template part or Global Styles changes. The preview uses the active
+block theme's single-post layout. It displays the reviewed title and Markdown,
+with attachment captions for standalone images when available.
+
+Supported templates contain one Post Title and one Post Content block, with
+Group, Columns, Column, Paragraph, Heading and active-theme template parts.
+Structured Global Styles supply layout, color and typography. Pattern,
+navigation, query, shortcode, custom blocks and other unsupported structures
+use the built-in preview and show a reason. Theme scripts, font downloads,
+custom CSS and other theme resources stay out of the sandbox. The preview
+uses the same saved draft and publication confirmation flow in either mode.
+
+In Obsidian, choose **Active block theme preview** in the linked article
+check, then use **Refresh site preview** after saving site style changes.
+The heading identifies the saved work revision. **Built-in site preview**
+switches back. Unhanded edits remain available in Obsidian’s local preview.
+
+Twenty Twenty-Five 1.5 renders its stock article area while omitting its
+bundled header and footer patterns, featured image, byline, terms, adjacent
+post links, comments and more-posts query. The preview displays images and
+captions from the reviewed Markdown draft. Other patterns still trigger the
+built-in preview.
+
+### Custom single-post template
+
+Try this on a test site with Twenty Twenty-Five active. Use an account that
+can edit templates. In **Appearance → Editor → Templates**, open **Single
+Posts** for editing. In the top-right **Options** menu, choose **Code editor**.
+Replace the template markup with this example. Save and confirm the changes.
+This edits the shared Single Posts template for posts that use it.
+
+```html
+<!-- wp:group {"tagName":"main","style":{"color":{"background":"#e0f2ee","text":"#153b34"},"spacing":{"padding":{"top":"24px","right":"32px","bottom":"24px","left":"32px"}}},"layout":{"type":"constrained"}} -->
+<main class="wp-block-group has-text-color has-background" style="color:#153b34;background-color:#e0f2ee;padding-top:24px;padding-right:32px;padding-bottom:24px;padding-left:32px">
+<!-- wp:paragraph -->
+<p>FIELD NOTES</p>
+<!-- /wp:paragraph -->
+
+<!-- wp:post-title {"level":1} /-->
+
+<!-- wp:post-content {"layout":{"type":"constrained"}} /-->
+</main>
+<!-- /wp:group -->
+```
+
+Request the active theme preview again for the same saved draft. The article
+shows **FIELD NOTES** above its title in a pale green container. The Post
+Content block displays standalone images and their available attachment
+captions. For further changes, use the Group block's color and spacing
+controls or **Styles** in the Site Editor. Save, then request the preview
+again or use **Refresh site preview** in Obsidian. Previewing leaves the work
+draft and public article content untouched. Saving the template itself
+changes the site's layout.
+
+If the preview falls back, read the reason shown. Check that the active
+theme is a block theme and that WordPress selected the expected template.
+A dedicated or assigned template can take precedence over Single Posts.
+Keep one Post Title and one Post Content block, and remove unsupported
+blocks such as Shortcode or Query Loop from the template being previewed.
+Use the built-in preview when the site's layout needs unsupported blocks.
+Obsidian's Vault CSS is configured separately for [local preview](../README.md#local-preview-css).
+
 The candidate includes an internal PHP Markdown/MathML renderer with locked,
 bundled dependencies and licenses. Controlled content, preview and publication
 services use this renderer; its presence does not authorize arbitrary writes.
