@@ -1,16 +1,21 @@
 === NotePress ===
 Requires at least: 7.1.4
 Requires PHP: 8.3
-Stable tag: 0.3.2
+Stable tag: 0.3.3
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
 Paired with the desktop Obsidian NotePress plugin. Use the WordPress writing page
 to prepare a Markdown work draft for import, handback, preview and same-ID publication.
-Verified environment baseline: WordPress 7.1.4 / PHP 8.3.36.
-Older and newer environments have not been verified.
+Database compatibility verified on WordPress 7.1.5 / PHP 8.3.36 with MySQL
+8.0.46 and MariaDB 10.11.19. Controlled writes require single-site WordPress,
+native wpdb with mysqli, and InnoDB.
 
 == Changelog ==
+= 0.3.3 =
+* Enable activation and controlled writes on MySQL 8.0.46 with native wpdb and InnoDB.
+* Refuse a controlled write safely when the MySQL permission recheck conflicts with a concurrent role update.
+
 = 0.3.2 =
 * Hand back an Obsidian work draft with pasted PNG or JPEG images to the original article.
 * Preview saved work in the active block theme's supported single-post layout in WordPress and Obsidian.
@@ -31,6 +36,8 @@ checked or explicitly ended without uploading again.
 Upload the generated notepress-wordpress.zip through Plugins > Add New > Upload Plugin.
 Activate NotePress. Activation creates empty internal InnoDB operation and paired-work tables;
 no existing article is adopted or changed.
+The WordPress database account requires CREATE permission for the plugin tables
+at activation, including when those tables already exist.
 Activation also initializes or rotates a private nonautoload preview signing key.
 
 Internal preview qualifications bind filtered HTML, formulas, verified image URLs,

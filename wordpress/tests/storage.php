@@ -222,11 +222,122 @@ $limit['snapshot']['markdown'] = str_repeat('x', 262144);
 $boundary = save_work($limit);
 verify(!is_wp_error($boundary) && $boundary['revision'] === 3, 'exact_text_boundary');
 $checks['unsupported_references_utf8_and_text_boundaries'] = true;
-$wpdb->query('START TRANSACTION');
+verify(\NotePress\Storage\connection_in_transaction() === false, 'idle_connection');
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+try {
+    verify(\NotePress\Storage\connection_in_transaction() === false, 'idle_connection_with_strict_mysqli');
+} finally {
+    mysqli_report(MYSQLI_REPORT_OFF);
+}
+$caller_connection_id = $wpdb->dbh->thread_id;
+foreach (['START TRANSACTION', 'START TRANSACTION READ ONLY', 'SET autocommit=0'] as $begin) {
+    verify($wpdb->query($begin) !== false, 'open_outer_context_' . $begin);
+    rejection(save_work($limit), 'transaction_context_unsupported');
+    verify($wpdb->dbh->thread_id === $caller_connection_id, 'same_caller_connection_' . $begin);
+    verify($wpdb->query('ROLLBACK') !== false, 'rollback_outer_context_' . $begin);
+}
+verify($wpdb->query('SET autocommit=1') !== false, 'restore_autocommit');
+$marker_sql = $wpdb->prepare("SELECT option_value FROM {$wpdb->options} WHERE option_name=%s", $run . '-rollback-marker');
+verify($wpdb->query('START TRANSACTION') !== false, 'open_outer_write');
+verify($wpdb->insert($wpdb->options, [
+    'option_name' => $run . '-rollback-marker', 'option_value' => 'before', 'autoload' => 'off',
+]) === 1, 'insert_outer_marker');
+verify($wpdb->query('SAVEPOINT testonly_outer_marker') !== false, 'create_outer_savepoint');
+verify($wpdb->update($wpdb->options, ['option_value' => 'after'], ['option_name' => $run . '-rollback-marker']) === 1,
+    'update_outer_marker');
+$query_filter = static fn($query) => str_starts_with($query, 'SELECT @@session.') ? 'SELECT 1, 0' : $query;
+add_filter('query', $query_filter);
+try {
+    rejection(save_work($limit), 'transaction_context_unsupported');
+} finally {
+    remove_filter('query', $query_filter);
+}
+verify($wpdb->dbh->thread_id === $caller_connection_id && $wpdb->get_var($marker_sql) === 'after',
+    'same_outer_connection_and_dml');
+verify($wpdb->query('ROLLBACK TO SAVEPOINT testonly_outer_marker') !== false &&
+    $wpdb->get_var($marker_sql) === 'before', 'outer_savepoint_untouched');
+verify($wpdb->query('ROLLBACK') !== false && $wpdb->get_var($marker_sql) === null, 'outer_dml_rolled_back');
+$checks['outer_transactions_and_autocommit_off_refused_with_savepoint_and_dml_preserved'] = true;
+
+$xid = $wpdb->prepare('%s', $run . '-xa');
+verify($wpdb->query("XA START $xid") !== false, 'open_outer_xa');
+verify($wpdb->insert($wpdb->options, [
+    'option_name' => $run . '-rollback-marker', 'option_value' => 'xa', 'autoload' => 'off',
+]) === 1, 'insert_xa_marker');
 rejection(save_work($limit), 'transaction_context_unsupported');
-verify((int) $wpdb->get_var('SELECT @@session.in_transaction') === 1, 'outer_transaction_untouched');
-$wpdb->query('ROLLBACK');
-$checks['nested_transaction_rejected_without_rollback_of_caller'] = true;
+verify($wpdb->query("XA END $xid") !== false, 'end_outer_xa');
+$xa_refusal = save_work($limit);
+verify(is_wp_error($xa_refusal) && in_array($xa_refusal->get_error_code(),
+    ['notepress_internal_transaction_context_unsupported', 'notepress_internal_database_failed'], true), 'reject_ended_xa');
+verify($wpdb->query("XA ROLLBACK $xid") !== false && $wpdb->get_var($marker_sql) === null, 'outer_xa_rolled_back');
+$checks['outer_xa_refused_and_rolled_back'] = true;
+
+$caller = $wpdb;
+$disconnected = new wpdb(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+verify($disconnected->ready, 'disconnect_fixture_ready');
+$connection = $disconnected->dbh;
+$disconnected_id = $connection->thread_id;
+verify($caller->query('KILL CONNECTION ' . $disconnected_id) !== false, 'disconnect_fixture_handle');
+$wpdb = $disconnected;
+try {
+    foreach ([MYSQLI_REPORT_OFF, MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT] as $mode) {
+        mysqli_report($mode);
+        rejection(save_work($limit), 'database_failed');
+        verify($wpdb->dbh === $connection, 'failed_probe_did_not_replace_handle');
+    }
+} finally {
+    mysqli_report(MYSQLI_REPORT_OFF);
+    $wpdb = $caller;
+}
+verify(\NotePress\Storage\connection_in_transaction() === false, 'caller_idle_after_probe_failure');
+$checks['lost_connection_refused_without_reconnect'] = true;
+
+$scoped = new \NotePress\Storage\TransactionDatabase(DB_USER, DB_PASSWORD, DB_NAME, DB_HOST);
+verify($scoped->ready && !is_wp_error($scoped->set_prefix($caller->prefix)) &&
+    $scoped->dbh->thread_id !== $caller_connection_id, 'independent_permission_connection');
+$wpdb = $scoped;
+try {
+    foreach ([
+        'permission_context_unsupported' => static fn() => \NotePress\Storage\require_current_permissions(),
+        'preview_transaction_required' => static fn() => \NotePress\Preview\consume_publication([], [], ''),
+    ] as $reason => $check) {
+        $refused = false;
+        try {
+            $check();
+        } catch (\NotePress\Storage\Failure $failure) {
+            $refused = $failure->getMessage() === $reason;
+        }
+        verify($refused, $reason);
+    }
+    verify($scoped->query('START TRANSACTION') !== false, 'open_permission_transaction');
+    $authority = \NotePress\Storage\require_current_permissions();
+    $locked = [
+        $caller->prepare("SELECT option_id FROM {$caller->options} WHERE option_id=%d", $authority['definition']['option_id']),
+        $caller->prepare("SELECT ID FROM {$caller->users} WHERE ID=%d", $authority['actor']),
+        $caller->prepare("SELECT umeta_id FROM {$caller->usermeta} WHERE umeta_id=%d", $authority['capabilities']['umeta_id']),
+    ];
+    verify($caller->query('START TRANSACTION') !== false, 'open_competing_permission_transaction');
+    foreach ($locked as $query) {
+        verify($caller->dbh->query($query . ' FOR UPDATE NOWAIT') === false &&
+            in_array($caller->dbh->errno, [1205, 3572], true), 'authority_row_locked_on_independent_connection');
+    }
+    verify($scoped->query('ROLLBACK') !== false, 'release_authority_locks');
+    foreach ($locked as $query) {
+        verify($caller->dbh->query($query . ' FOR UPDATE NOWAIT') instanceof mysqli_result, 'authority_row_unlocked');
+    }
+    verify($caller->query('ROLLBACK') !== false, 'finish_competing_permission_transaction');
+    verify($scoped->query('SET autocommit=0') !== false && $scoped->query('START TRANSACTION') !== false,
+        'open_scoped_transaction_with_autocommit_off');
+    $probe = \NotePress\Storage\connection_in_transaction();
+    verify($probe === (str_contains($scoped->dbh->server_info, '-MariaDB') ? true : null),
+        'native_mariadb_positive_status_and_conservative_mysql_status_with_autocommit_off');
+} finally {
+    $scoped->query('ROLLBACK');
+    $scoped->close();
+    $wpdb = $caller;
+    $caller->query('ROLLBACK');
+}
+$checks['permission_and_ticket_require_live_transaction_and_authority_rows_are_locked'] = true;
 $operations_table = table();
 $nontransactional_table = $wpdb->prefix . 'testonly_' . str_replace('-', '_', $run) . '_operations';
 verify($wpdb->query("CREATE TABLE $nontransactional_table (id INT) ENGINE=MyISAM COMMENT='TESTONLY $run'") !== false, 'owned_nontransactional_table');

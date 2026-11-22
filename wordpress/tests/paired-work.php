@@ -39,7 +39,7 @@ if (($argv[1] ?? '') === 'preview-rotation-worker') {
     exit;
 }
 if (($argv[1] ?? '') === 'worker') {
-    $job = json_decode(stream_get_contents(STDIN), true, 32, JSON_THROW_ON_ERROR);
+    $job = json_decode(fgets(STDIN), true, 32, JSON_THROW_ON_ERROR);
     wp_set_current_user($job['request']['actor']);
     verify(get_post_meta($job['request']['post'], '_notepress_test_run', true) === $job['run'], 'child_owned_fixture');
     if ($job['hold']) {
@@ -48,14 +48,18 @@ if (($argv[1] ?? '') === 'worker') {
                 str_starts_with($query, "UPDATE " . tables()['articles'] . " SET state='released'")) {
                 echo "READY\n";
                 flush();
-                usleep(($job['key_wait'] ?? false) ? 2000000 : 800000);
+                if ($job['permission_barrier'] ?? false) {
+                    verify(trim(fgets(STDIN) ?: '') === 'CONTINUE', 'writer_permission_barrier_released');
+                } else {
+                    usleep(($job['key_wait'] ?? false) ? 2000000 : 800000);
+                }
             }
             return $query;
         };
         add_filter('query', $hold);
     }
     $started = microtime(true);
-    $result = save_work($job['request']);
+    $result = save_work($job['request'], $job['permission_barrier'] ?? false);
     echo wp_json_encode(['started' => $started, 'finished' => microtime(true),
         'result' => is_wp_error($result) ? ['error' => $result->get_error_code()] : $result]) . "\n";
     exit;
@@ -69,11 +73,27 @@ if (($argv[1] ?? '') === 'permission-worker') {
     echo 'READY ' . (int) $wpdb->get_var('SELECT CONNECTION_ID()') . "\n";
     flush();
     $started = microtime(true);
+    $capability_update = false;
+    $capability_errno = null;
+    $observe = static function ($query) use ($wpdb, $user, &$capability_update, &$capability_errno) {
+        if ($capability_update) {
+            $capability_errno = $wpdb->dbh->errno;
+        }
+        $capability_update = str_starts_with($query, "UPDATE `{$wpdb->usermeta}` SET") &&
+            str_contains($query, $wpdb->prepare('`meta_key` = %s', $user->cap_key));
+        return $query;
+    };
+    add_filter('query', $observe);
     $user->set_role('subscriber');
+    remove_filter('query', $observe);
+    if ($capability_update) {
+        $capability_errno = $wpdb->dbh->errno;
+    }
     clean_user_cache($user->ID);
     $fresh = new \WP_User($user->ID);
     echo wp_json_encode(['started' => $started, 'finished' => microtime(true),
-        'roles' => $fresh->roles, 'can_edit' => $fresh->has_cap('edit_posts')]) . "\n";
+        'roles' => $fresh->roles, 'can_edit' => $fresh->has_cap('edit_posts'),
+        'capability_errno' => $capability_errno]) . "\n";
     exit;
 }
 
@@ -475,7 +495,7 @@ foreach ([true, false] as $hold) {
     verify(is_resource($process), 'parallel_process');
     $job = $parallel;
     $job['operation_id'] = $run . ($hold ? '-parallel-first' : '-parallel-second');
-    fwrite($pipes[0], wp_json_encode(['run' => $run, 'request' => $job, 'hold' => $hold]));
+    fwrite($pipes[0], wp_json_encode(['run' => $run, 'request' => $job, 'hold' => $hold]) . "\n");
     fclose($pipes[0]);
     stream_set_timeout($pipes[1], 15);
     if ($hold) {
@@ -499,9 +519,28 @@ verify($results[1]['started'] < $results[0]['finished'] && $results[0]['started'
     (int) $wpdb->get_var('SELECT COUNT(*) FROM ' . tables()['versions'] . ' WHERE post_id=' . $posts['concurrent']) === 2,
     'controlled_writers_serialize_without_duplicate_versions');
 $checks['overlapping_controlled_writers_serialize_and_reject_stale_revision'] = true;
-verify(\NotePress\capabilities()['features']['save_work'] === false &&
-    \NotePress\capabilities()['features']['publish'] === false &&
-    \NotePress\capabilities()['features']['media_write'] === false, 'external_write_gates_stay_closed');
+$features = \NotePress\capabilities()['features'];
+verify($features['save_work'] === true && $features['publish'] === true && $features['media_write'] === true &&
+    $features['import'] === false && $features['trusted_markdown'] === false, 'current_capability_contract');
+$before = $state();
+try {
+    foreach ([0 => 401, $actors['other'] => 403] as $actor => $status) {
+        wp_set_current_user($actor);
+        $selected = new \WP_REST_Request('GET', '/notepress/v1/posts/' . $post_id . '/work');
+        $selected->set_url_params(['id' => (string) $post_id]);
+        $denial = \NotePress\readable_post($selected);
+        verify(is_wp_error($denial) && $denial->get_error_data()['status'] === $status, 'selected_route_refuses_actor');
+    }
+    wp_set_current_user($actors['other']);
+    wp_get_current_user()->add_cap('edit_posts', false);
+    $denial = \NotePress\authenticate();
+    verify(is_wp_error($denial) && $denial->get_error_data()['status'] === 403, 'missing_edit_capability_refused');
+} finally {
+    (new \WP_User($actors['other']))->remove_cap('edit_posts');
+    wp_set_current_user($actors['owner']);
+}
+verify($state() === $before, 'capability_advertising_grants_no_selected_access_or_writes');
+$checks['current_capability_contract_keeps_authentication_object_and_edit_capability_checks'] = true;
 echo wp_json_encode(['TESTONLY' => true, 'SIMULATED' => true, 'status' => 'passed', 'run' => $run,
     'wordpress' => $wp_version, 'php' => PHP_VERSION, 'actors' => $actors, 'posts' => $posts,
     'images' => $images, 'term' => $term_id, 'checks' => $checks,

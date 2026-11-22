@@ -276,7 +276,7 @@ function install_schema() {
 function consume_publication($request, $work, $hash) {
     global $wpdb;
     if (!$wpdb instanceof \NotePress\Storage\TransactionDatabase ||
-        (int) $wpdb->get_var('SELECT @@in_transaction') !== 1) {
+        \NotePress\Storage\connection_in_transaction() !== true) {
         throw new Failure('preview_transaction_required', 503);
     }
     require_tickets_schema();
