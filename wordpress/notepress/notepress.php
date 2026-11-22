@@ -2,7 +2,7 @@
 /**
  * Plugin Name: NotePress
  * Description: Controlled writing for the NotePress paired-plugin development candidate.
- * Version: 0.3.1
+ * Version: 0.3.2
  * Requires at least: 7.1.4
  * Requires PHP: 8.3
  * License: GPL-3.0-or-later
@@ -91,7 +91,7 @@ function metadata($post) {
 function capabilities() {
     return [
         'protocol' => ['version' => '1-controlled-candidate', 'mode' => 'paired-controlled'],
-        'plugin_version' => '0.3.1',
+        'plugin_version' => '0.3.2',
         'tested_baseline' => ['wordpress' => '7.1.4', 'php' => '8.3.36'],
         'site' => site_binding(),
         'actor' => get_current_user_id(),

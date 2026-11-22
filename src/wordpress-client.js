@@ -48,7 +48,7 @@ function parseSiteUrl(siteUrl) {
 
 function createRequestJson({ origin, basePath, username, secret, signal, timeoutMs, maxResponseBytes, trustedCa }) {
   const authorization = `Basic ${Buffer.from(`${username}:${secret}`, 'utf8').toString('base64')}`;
-  return ({ route, query = {}, method = 'GET', jsonBody, rawBody, rawContentType, filename }) => {
+  return ({ route, query = {}, method = 'GET', jsonBody, rawBody, rawContentType, filename, previewMode }) => {
     const isWrite = method !== 'GET' && method !== 'HEAD';
     if (signal?.aborted) return Promise.reject(fail('request aborted before dispatch', { code: 'ABORTED' }));
     const url = new URL(`${basePath}/index.php`, origin);
@@ -58,6 +58,7 @@ function createRequestJson({ origin, basePath, username, secret, signal, timeout
     }
     let body;
     const headers = { Authorization: authorization, Accept: 'application/json', 'Accept-Encoding': 'identity' };
+    if (previewMode === 'theme') headers['X-NotePress-Preview'] = 'theme';
     if (jsonBody !== undefined) {
       body = Buffer.from(JSON.stringify(jsonBody), 'utf8');
       headers['Content-Type'] = 'application/json; charset=utf-8';

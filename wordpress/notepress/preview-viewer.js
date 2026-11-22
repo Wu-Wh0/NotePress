@@ -57,8 +57,8 @@
       clearTimeout(timer);
     }
   };
-  const send = (route, body, method = 'POST') => read(route, {
-    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  const send = (route, body, method = 'POST', headers = {}) => read(route, {
+    method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
   if (binding.post === 0) {
     const title = element('draft-title');
@@ -721,7 +721,8 @@
     const request = { schema: 'np-preview-request-v1', ...binding, writer_epoch: fresh.authority.writer_epoch,
       revision: fresh.work.revision, work_operation: fresh.work.operation_id,
       base: fresh.current.fingerprint, content_digest: fresh.work.content_digest };
-    const result = await send(`${path}/preview`, request);
+    const displayHeaders = element('preview-theme')?.checked ? { 'X-NotePress-Preview': 'theme' } : {};
+    const result = await send(`${path}/preview`, request, 'POST', displayHeaders);
     if (current !== generation) return;
     const claims = result.preview?.claims;
     if (result.schema !== 'np-http-preview-v1' || result.document_version !== 'np-preview-document-v1' ||
@@ -736,7 +737,8 @@
     element('preview-excerpt').textContent = fresh.work.content.excerpt;
     frame.srcdoc = result.document;
     frame.hidden = false;
-    status.textContent = '已核对当前工作稿；明确点击发布才会改变公开文章。';
+    const notice = typeof result.display_notice === 'string' ? `${result.display_notice} ` : '';
+    status.textContent = `${notice}已核对当前工作稿；明确点击发布才会改变公开文章。`;
     expiry = setTimeout(() => {
       if (current !== generation) return;
       invalidate();

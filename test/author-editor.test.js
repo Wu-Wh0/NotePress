@@ -593,6 +593,39 @@ test('old preview response cannot authorize publication after typing', async () 
   assert.equal(targets(client).length, 0);
 });
 
+test('active theme preview refreshes the same reviewed binding and expires normally', async () => {
+  let previewCount = 0;
+  const client = editor({ preview: async (request) => {
+    previewCount++;
+    return { schema: 'np-http-preview-v1', document_version: 'np-preview-document-v1',
+      document: `<!doctype html><header>Theme revision ${previewCount}</header>`, write_authorized: false,
+      display_notice: '活动区块主题预览 · TESTONLY',
+      preview: { write_authorized: false, receipt: 'TESTONLY', claims: {
+        ...request, expires_at: Math.floor(Date.now() / 1000) + 300,
+      } } };
+  } });
+  await client.ready();
+  client.element('preview-theme').checked = true;
+  await client.click('preview-check');
+  assert.match(client.element('preview-frame').srcdoc, /Theme revision 1/);
+  await client.click('preview-check');
+  const previews = client.calls.filter(({ url }) => url.endsWith('/preview'));
+  assert.equal(previews.length, 2);
+  assert.equal(previews[0].request.headers['X-NotePress-Preview'], 'theme');
+  assert.deepEqual(previews[0].request.headers, previews[1].request.headers);
+  assert.equal(previews[0].request.body, previews[1].request.body);
+  assert.match(client.element('preview-frame').srcdoc, /Theme revision 2/);
+  assert.equal(client.element('preview-frame').sandbox, '');
+  assert.match(client.element('preview-status').textContent, /活动区块主题预览/);
+  assert.equal(client.element('author-publish').disabled, false);
+  assert.equal(targets(client).length, 0);
+  const [expiry] = client.timers.values();
+  expiry.callback();
+  assert.equal(client.element('preview-frame').hidden, true);
+  assert.equal(client.element('author-publish').disabled, true);
+  assert.match(client.element('preview-status').textContent, /预览已过期/);
+});
+
 test('corrupt journal and cross-tab notification cannot clear pending data or retain old eligibility', async () => {
   const corrupt = new Map([[slot, '{"schema":"wrong","markdown":"TESTONLY old input"}']]);
   const client = editor({ storage: corrupt });

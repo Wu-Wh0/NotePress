@@ -1,26 +1,39 @@
 'use strict';
 
-function previewDocument(document, { html, imageUrls }) {
+function previewDocument(document, { html, imageUrls, mode, document: siteDocument }) {
   if (!document) return '';
   const fragment = document.createElement('template');
-  fragment.innerHTML = html;
+  let styles = '';
+  const themed = mode === 'theme';
+  fragment.innerHTML = themed ? siteDocument : html;
+  if (themed) {
+    styles = [...fragment.content.querySelectorAll('style')].map(style => style.textContent).join('\n');
+    if (!styles || !safePreviewCss(styles)) return '';
+  }
   const images = new Set(imageUrls);
   for (const node of fragment.content.querySelectorAll('*')) {
-    if (['script', 'style', 'link', 'meta', 'base', 'iframe', 'frame', 'object', 'embed', 'form',
-      'input', 'button', 'audio', 'video', 'source', 'svg', 'template'].includes(node.localName)) {
+    if (['script', 'style', 'link', 'meta', 'base', 'title', 'iframe', 'frame', 'object', 'embed', 'form',
+      'input', 'button', 'audio', 'video', 'source', 'svg', 'template', 'noscript', 'portal', 'fencedframe'].includes(node.localName)) {
       node.remove();
       continue;
     }
     for (const attribute of [...node.attributes]) {
       if (attribute.name.startsWith('on') || attribute.namespaceURI || ['href', 'srcset', 'target', 'ping',
-        'download', 'action', 'formaction', 'poster', 'background', 'style', 'srcdoc'].includes(attribute.name) ||
+        'download', 'action', 'formaction', 'poster', 'background', 'srcdoc', 'is'].includes(attribute.name) ||
+          (attribute.name === 'style' && (!themed || !safePreviewCss(attribute.value))) ||
           (attribute.name === 'src' && (node.localName !== 'img' || !images.has(attribute.value)))) {
         node.removeAttributeNode(attribute);
       }
     }
   }
-  const policy = `default-src 'none'; img-src ${imageUrls.join(' ') || "'none'"}; base-uri 'none'; form-action 'none'`;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer"></head><body>${fragment.innerHTML}</body></html>`;
+  const policy = `default-src 'none'; img-src ${imageUrls.join(' ') || "'none'"}; base-uri 'none'; form-action 'none'${themed ?
+    "; style-src 'unsafe-inline'" : ''}`;
+  const styleTag = styles ? `<style>${styles}</style>` : '';
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer">${styleTag}</head><body>${fragment.innerHTML}</body></html>`;
+}
+
+function safePreviewCss(css) {
+  return !/[<\\]|@import|(?:url|src|image(?:-set)?)\s*\(/iu.test(css);
 }
 
 function createPairedArticleView(Modal) {
@@ -194,10 +207,23 @@ function createPairedArticleView(Modal) {
       if (!state) return;
       const text = key => this.text(`article.author-${key}`);
       if (state.previewFailed) content.createEl('p', { text: text('preview-failed') });
+      if (state.themePreviewFailed) content.createEl('p', { text: text('theme-failed') });
       if (state.link) content.createEl('p', { text: state.link });
       if (state.missingImages?.length) {
         content.createEl('p', { text: this.text('article.import-missing-images') });
         for (const reference of state.missingImages) content.createEl('code', { text: reference });
+      }
+      if (state.uploadFiles?.length && state.status === 'local') {
+        content.createEl('p', { text: text('upload-list') });
+        const list = content.createEl('ul');
+        for (const file of state.uploadFiles) list.createEl('li', { text: file });
+      }
+      if (state.imageIssues?.length) {
+        const list = content.createEl('ul');
+        for (const { line, reference, reason } of state.imageIssues) {
+          const detail = text(`image-${reason}`);
+          list.createEl('li', { text: line ? `${text('body-line')} ${line} · ${reference} · ${detail}` : detail });
+        }
       }
       if (state.version && ['local', 'remote', 'conflict'].includes(state.status)) {
         for (const [label, body] of [['local-body', state.localBody], ['work-body', state.version.body]]) {
@@ -208,28 +234,53 @@ function createPairedArticleView(Modal) {
       }
       const actions = content.createEl('div', { cls: 'notepress-article-actions' });
       const perform = (key, action, busyLabel) => createButton(actions, text(key),
-        () => this.runtime.authorAction(action, state), false, { primary: true, busyLabel });
-      if (state.status === 'local') perform('confirm-save', 'save', 'article.author-saving');
+        () => this.runtime.authorAction(action, state, action === 'save' ? state.preview?.requestedMode : undefined),
+        false, { primary: true, busyLabel });
+      if (state.status === 'local') {
+        perform(state.uploadFiles?.length ? 'confirm-upload-save' : 'confirm-save', 'save', 'article.author-saving');
+      }
       if (state.status === 'remote') perform('confirm-adopt', 'adopt');
-      if (state.localBody !== undefined && ['aligned', 'saved', 'adopted', 'expired'].includes(state.status)) {
+      if (!state.preview && state.localBody !== undefined && ['aligned', 'saved', 'adopted', 'expired'].includes(state.status)) {
         perform('request-preview', 'preview');
       }
+      if (state.version && ['aligned', 'saved', 'adopted', 'expired', 'preview', 'local',
+        'unsupported-image', 'unsupported-body', 'upload-forbidden'].includes(state.status)) {
+        const display = content.createEl('div', { cls: 'notepress-article-actions' });
+        const previewButton = (key, mode) => createButton(display, text(key),
+          () => this.runtime.authorAction('preview', state, mode));
+        if (state.preview || ['local', 'unsupported-image', 'unsupported-body', 'upload-forbidden'].includes(state.status)) {
+          previewButton('builtin-mode', 'builtin');
+        }
+        previewButton('theme-mode', 'theme');
+        if (state.preview) previewButton('refresh-preview', state.preview.requestedMode ?? 'builtin');
+      }
       if (state.preview) {
+        const preview = state.preview;
+        const requestedTheme = preview.requestedMode === 'theme';
+        let document = previewDocument(content.ownerDocument, preview);
+        const localFallback = !document && preview.mode === 'theme';
+        if (localFallback) document = previewDocument(content.ownerDocument, { ...preview, mode: 'builtin' });
         content.createEl('h3', { text: `${state.version.title} · #${state.version.post} · r${state.version.revision}`,
           cls: 'notepress-article-review-target', attr: { tabindex: '-1' } });
-        const document = previewDocument(content.ownerDocument, state.preview);
+        if (state.status !== 'preview') content.createEl('p', { text: text('saved-version-only') });
+        const notice = localFallback ? text('invalid-theme') :
+          requestedTheme ? preview.notice ?? text('older-server') : text('builtin-mode');
+        content.createEl('p', { text: notice });
         if (document) {
           const frame = content.createEl('iframe', { cls: 'notepress-author-preview',
             attr: { title: text('preview'), sandbox: '', referrerpolicy: 'no-referrer' } });
-          const publish = createButton(content, text('confirm-publish'),
+          const publish = state.status === 'preview' && createButton(content, text('confirm-publish'),
             () => this.runtime.authorAction('publish', state), true, { primary: true, busyLabel: 'article.author-publishing' });
           frame.addEventListener('load', () => {
-            if (this.opened && !this.running && this.runtime.snapshot().author === state) publish.disabled = false;
+            if (publish && this.opened && !this.running && this.runtime.snapshot().author === state) publish.disabled = false;
           }, { once: true });
           frame.srcdoc = document;
         }
       }
       if (state.recoverable) perform('recover-operation', 'recover');
+      if (state.status === 'upload-pending') {
+        createButton(actions, text('abandon-upload'), () => this.runtime.authorAction('abandon-upload', state), false);
+      }
     }
 
     renderImport(content, state, button, busy, createButton) {

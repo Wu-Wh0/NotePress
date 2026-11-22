@@ -168,6 +168,9 @@ test('single active editor rechecks the buffer and refuses a second or deferred 
   view.save = () => write(file, buffer);
   const leaf = { view, getViewState: () => ({ type: 'markdown', state: { file: file.path } }) };
   leaves.push(leaf);
+  for (const type of ['backlink', 'outgoing-link', 'outline']) {
+    leaves.push({ getViewState: () => ({ type, state: { file: file.path } }) });
+  }
   workspace.activeLeaf = leaf;
   await runtime.prepare('existing', file.path);
   buffer = original.replace('Local', 'Unsaved');

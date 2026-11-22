@@ -10,8 +10,9 @@ const EXTENSIONS = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image
   ['image/webp', 'webp'], ['image/avif', 'avif']]);
 const REFERENCE = /^notepress-media:([1-9][0-9]{0,9})$/u;
 const parser = new MarkdownIt({ html: true, maxNesting: 32 }).enable('table');
+const handbackParser = new MarkdownIt({ html: true, maxNesting: 32 }).enable('table');
 const parseImage = parser.inline.ruler.__rules__.find(rule => rule.name === 'image').fn;
-parser.inline.ruler.at('image', (state, silent) => {
+function trackImage(state, silent) {
   const start = state.pos;
   if (!parseImage(state, silent)) return false;
   if (!silent) {
@@ -20,14 +21,30 @@ parser.inline.ruler.at('image', (state, silent) => {
     image.meta = { start, labelEnd, end: state.pos };
   }
   return true;
+}
+parser.inline.ruler.at('image', trackImage);
+handbackParser.inline.ruler.at('image', trackImage);
+handbackParser.inline.ruler.before('image', 'obsidian_image', (state, silent) => {
+  const start = state.pos;
+  if (!state.src.startsWith('![[', start)) return false;
+  const match = /^!\[\[([^\]\r\n]*)\]\]/u.exec(state.src.slice(start));
+  if (!match) return false;
+  const [reference, ...options] = match[1].split('|');
+  state.pos += match[0].length;
+  if (!silent) {
+    const token = state.push('obsidian_image', 'img', 0);
+    token.attrSet('src', reference.trim());
+    token.meta = { start, labelEnd: start, end: state.pos, options };
+  }
+  return true;
 });
 
-function imageOccurrences(body) {
+function imageOccurrences(body, markdown = parser) {
   const lines = body.split(/\r\n|\r|\n/u);
   const offsets = [0];
   for (const newline of body.matchAll(/\r\n|\r|\n/gu)) offsets.push(newline.index + newline[0].length);
   const images = [];
-  for (const block of parser.parse(body, {})) {
+  for (const block of markdown.parse(body, {})) {
     if (block.type !== 'inline') continue;
     const inlineLines = block.content.split('\n');
     const lineMaps = [];
@@ -37,21 +54,23 @@ function imageOccurrences(body) {
     for (const line of inlineLines) {
       while (sourceLine < stop && !lines[sourceLine].trimEnd().endsWith(line.trimEnd())) sourceLine++;
       const mapped = sourceLine < stop;
-      lineMaps.push({ inlineOffset, length: line.length,
+      lineMaps.push({ inlineOffset, length: line.length, sourceLine,
         offset: mapped ? offsets[sourceLine] + lines[sourceLine].trimEnd().length - line.trimEnd().length : null });
       sourceLine++;
       inlineOffset += line.length + 1;
     }
     for (const image of block.children ?? []) {
-      if (image.type !== 'image') continue;
+      if (!['image', 'obsidian_image'].includes(image.type)) continue;
       const reference = image.attrGet('src');
       const id = Number(REFERENCE.exec(reference)?.[1]) || null;
       const meta = image.meta;
       const line = meta && lineMaps.find(item => item.inlineOffset <= meta.start &&
         meta.end <= item.inlineOffset + item.length);
       const base = line?.offset == null ? null : line.offset - line.inlineOffset;
-      images.push({ reference, id, span: base === null || meta.labelEnd < meta.start ? null : {
-        start: base + meta.labelEnd + 1, end: base + meta.end,
+      const wiki = image.type === 'obsidian_image';
+      images.push({ reference, id, line: (line?.sourceLine ?? block.map?.[0] ?? 0) + 1, wiki,
+        options: meta?.options, span: base === null || meta.labelEnd < meta.start ? null : {
+        start: base + (wiki ? meta.start : meta.labelEnd + 1), end: base + meta.end,
         title: image.attrGet('title'),
       } });
     }
@@ -146,32 +165,83 @@ function localizedRemoteBody(draft, mappings) {
   return rewriteImages(draft.body, imageOccurrences(draft.body), current);
 }
 
-async function restoreWorkImages(body, draft, mappings, verify) {
-  const manifest = new Map((draft.media ?? []).map(image => [image.id, image]));
-  const targets = new Map((mappings ?? []).map(item => [item.target, item.id]));
-  const verified = new Set();
-  const images = imageOccurrences(body);
-  const restored = [];
-  for (const image of images) {
-    if (image.id && manifest.has(image.id)) continue;
-    const id = targets.get(image.reference);
-    const source = manifest.get(id);
-    if (!image.span || !source || imageTarget(draft, source) !== image.reference) return null;
-    if (!verified.has(id) && !await verify(image.reference, source.sha256)) return null;
-    verified.add(id);
-    restored.push({ ...image, id });
-  }
-  return rewriteImages(body, restored, [...verified].map(id => ({ id, target: `notepress-media:${id}` })));
+function hasObsidianSyntax(body) {
+  return handbackParser.parse(body, {}).some(block => (block.children ?? []).some(token =>
+    token.type === 'text' && /%%|\[\[/u.test(token.content)));
 }
 
-function hasObsidianSyntax(body) {
-  return parser.parse(body, {}).some(block => (block.children ?? []).some(token =>
-    token.type === 'text' && /%%|\[\[/u.test(token.content)));
+async function planHandbackImages(body, draft, binding, notes) {
+  const manifest = new Map(draft.media.map(image => [image.id, image]));
+  const imported = new Map((binding.media ?? []).map(({ target, id }) => [target, id]));
+  const uploaded = new Map(Object.entries(binding.uploads ?? {}));
+  const assets = new Map();
+  const resolved = new Map();
+  const replacements = [];
+  const issues = [];
+  const attached = new Set();
+  const verifiedImports = new Map();
+  let readBytes = 0;
+  for (const image of imageOccurrences(body, handbackParser)) {
+    const { reference, wiki, span, line, id } = image;
+    const issue = reason => issues.push({ reference, line, reason });
+    if (!wiki && id && manifest.has(id)) { attached.add(id); continue; }
+    if (/^(?:https?:)?\/\//iu.test(reference)) { issue('remote'); continue; }
+    if (!span) { issue('unsupported'); continue; }
+    if (id || (!wiki && imported.has(reference))) {
+      const mapped = imported.get(reference);
+      const source = manifest.get(mapped);
+      if (!verifiedImports.has(reference)) {
+        verifiedImports.set(reference, Boolean(source && imageTarget(draft, source) === reference &&
+          await notes.verifyImage(binding.notePath, reference, source.sha256)));
+      }
+      if (!verifiedImports.get(reference)) { issue('missing'); continue; }
+      attached.add(mapped);
+      replacements.push({ ...image, attachment: mapped });
+      continue;
+    }
+    let target;
+    try { target = wiki ? reference : decodeURIComponent(reference); } catch { issue('unsupported'); continue; }
+    if (!target || /^(?:[a-z][a-z\d+.-]*:|\/)|[\\#?]/iu.test(target) ||
+        (wiki && image.options.length > 1)) { issue('unsupported'); continue; }
+    if (!resolved.has(target)) {
+      if (resolved.size >= 64) { issue('limit'); break; }
+      const read = notes.readHandbackImage ? await notes.readHandbackImage(binding.notePath, target) : { reason: 'missing' };
+      if (read.reason) resolved.set(target, read);
+      else {
+        readBytes += read.bytes.length;
+        if (readBytes > MAX_TOTAL) { issue('limit'); break; }
+        const sha256 = crypto.createHash('sha256').update(read.bytes).digest('hex');
+        if (!assets.has(sha256)) assets.set(sha256, { ...read, sha256, attachment: uploaded.get(sha256) });
+        resolved.set(target, { sha256 });
+      }
+    }
+    const file = resolved.get(target);
+    if (file.reason) { issue(file.reason); continue; }
+    replacements.push({ ...image, sha256: file.sha256 });
+  }
+  if (new Set([...attached, ...[...assets.values()].map(asset => asset.attachment ?? asset.sha256)]).size > 32) {
+    issues.push({ reason: 'limit' });
+  }
+  return { assets: [...assets.values()], replacements, issues };
+}
+
+function renderHandbackImages(body, plan, uploads) {
+  for (const image of [...plan.replacements].sort((left, right) => right.span.start - left.span.start)) {
+    const { span, wiki, options } = image;
+    const reference = `notepress-media:${image.attachment ?? uploads[image.sha256]}`;
+    const title = span.title ? ` "${span.title.replace(/[\\"]/gu, '\\$&')}"` : '';
+    const option = options?.[0]?.trim();
+    const label = option && !/^\d+(?:x\d+)?$/iu.test(option) ? option : image.reference.split('/').at(-1);
+    const alt = label.replace(/[\\[\]`*_!<>]/gu, '\\$&');
+    const replacement = wiki ? `![${alt}](${reference})` : `(${reference}${title})`;
+    body = body.slice(0, span.start) + replacement + body.slice(span.end);
+  }
+  return body;
 }
 
 function unresolvedWorkImages(body) {
   return [...new Set(imageOccurrences(body).filter(image => image.id).map(image => image.reference))];
 }
 
-module.exports = { prepareImages, rewriteImages, localizedRemoteBody, restoreWorkImages,
-  hasObsidianSyntax, unresolvedWorkImages };
+module.exports = { prepareImages, rewriteImages, localizedRemoteBody,
+  hasObsidianSyntax, unresolvedWorkImages, planHandbackImages, renderHandbackImages };

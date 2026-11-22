@@ -1659,6 +1659,16 @@ The `np-http-preview-v1` response contains the same issue's original preview
 and a separately versioned `np-preview-document-v1` inert document. The receipt
 continues to bind the original filtered HTML and display configuration; the
 derived document does not claim their original HTML hash or pixel equivalence.
+An authenticated caller may send `X-NotePress-Preview: theme` without changing
+the qualification request. WordPress returns `display_mode` (`theme` or
+`builtin`) and `display_notice` for this optional display. An older server
+can omit those fields. The Obsidian viewer uses the original filtered HTML
+for a built-in fallback, with the server reason when available. Theme results
+are sanitized again in Obsidian with the same reviewed, same-origin HTTPS
+image URLs. Only bounded inline theme CSS is accepted. A second work read
+checks that the displayed revision and digest are still current. Work
+previews with unhanded local edits do not show a publication action.
+
 The core HTML processor removes link navigation without reparsing MathML.
 Every initial image source must occur in the signed configuration; unsafe CSP
 source expressions or additional image candidates refuse. A restrictive
@@ -1975,6 +1985,18 @@ Explicit ending uses the original identity/hash and still requires GET
 confirmation. A completed upload remains available for explicit insertion; an
 abandoned result clears only its exact record and requires a fresh article check.
 There is no automatic re-upload, orphan cleanup, replacement or extra journal.
+
+The associated-note handback lists local PNG/JPEG files before the author
+confirms upload and save. The desktop uses the same selected-article media
+endpoint and journal slot for each unique image digest. It records the verified
+attachment ID by original image digest in the note association before
+acknowledging each upload. Uploads use the reviewed draft revision and leave it
+unchanged. Only the guarded work save advances the revision. The desktop
+rewrites the outgoing Markdown while preserving the note and attachment files.
+A partial failure stops before save. Original-operation lookup can recover the
+attachment, and a new handback confirmation reuses verified attachments. If the
+author explicitly ends the pending upload, the original settlement must be
+verified before another confirmation can start a new upload.
 
 ## Desktop paired transport
 

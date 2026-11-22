@@ -23,28 +23,25 @@ Developer tools and isolated integration fixtures are not author prerequisites.
 
 ### Optional site renderer
 
-Obsidian edits the local note, WordPress owns the work revision and publish
-decision, and the optional site renderer would show that revision in the
-site's presentation layer. The paired plugins currently ship a built-in
-preview. Vault CSS changes refresh the local preview.
+Obsidian edits the local note and WordPress owns the saved work revision.
+The site preview can show the built-in render or the article area of the
+active WordPress block theme. WordPress qualifies the selected revision
+before rendering supported single-post templates, template parts and
+structured Global Styles. Obsidian rechecks the revision, keeps only the
+reviewed HTTPS image URLs and supported inline styles, then displays the
+result in its sandboxed iframe. Manual refresh requests the saved revision
+again. Vault CSS applies to local preview, including edits awaiting handback.
 
-For issue #17, isolated probes confirmed that WordPress resolves a block
-template, its template part and global styles on the server. Updating the
-part and styles changed the preview while the work revision and content
-digest stayed the same. A missing template used the built-in preview in the
-probe. An isolated Astro development endpoint also picked up a component
-edit on the next request without restarting the server.
-
-For a product integration, WordPress would qualify the selected revision
-before any render request and check the returned revision and renderer
-version. A WordPress renderer would resolve the active theme on its own
-server. An external renderer such as Astro would require site-admin
-configuration and server-to-server authorization for unpublished content.
-Display output would use a restricted preview surface, private uncached
-responses and a built-in fallback when the renderer is unavailable. Publish
-qualification and operation recovery remain separate. Site renderer
-integration, classic theme compatibility and live updates in an open
-preview remain unimplemented.
+The built-in fallback explains unsupported themes or blocks. The same
+original receipt qualifies an explicit publication in both display modes.
+Classic theme rendering, external renderers and automatic updates in an
+open site preview remain unimplemented. The [custom single-post example](../wordpress/README.md#custom-single-post-template)
+uses WordPress blocks for article structure. The [Vault CSS example](../README.md#local-preview-css)
+uses the existing local article wrapper for background, width and border.
+These examples require no local structure setting. Issue #17 remains a
+separate request for bounded local preview templates, such as placing the
+title in a fixed region or adding an excerpt area. Any future local template
+would keep structure and styles separate from the publication contract.
 
 ## Desktop entry and dependencies
 
@@ -57,7 +54,7 @@ preview views, lifecycle invalidation and the article dialog.
 | [`host-controller.js`](../src/host-controller.js), [`article.js`](../src/article.js), `preview-*` | Selected editor source and referenced images, safe local rendering, preview lifetime and invalidation |
 | [`paired-article-runtime.js`](../src/paired-article-runtime.js), [`paired-article-view.js`](../src/paired-article-view.js) | Explicit pagination, selection, checks and confirmed import |
 | [`paired-import.js`](../src/paired-import.js), [`paired-import-notes.js`](../src/paired-import-notes.js) | Initial comparison state, durable local association, exclusive note creation and guarded local edits |
-| [`paired-import-media.js`](../src/paired-import-media.js) | Detects image references, fetches and verifies selected attachment bytes, and rewrites only migrated image uses |
+| [`paired-import-media.js`](../src/paired-import-media.js) | Detects and rewrites selected image references for import and handback, verifies imported attachments and plans local image uploads |
 | [`paired-author.js`](../src/paired-author.js) | Compares the linked note and work version, confirms one-sided updates, qualifies preview and publication, and verifies the original write before advancing the association checkpoint |
 | [`paired-host-runtime.js`](../src/paired-host-runtime.js), [`paired-journal.js`](../src/paired-journal.js) | Exact original-operation recovery under the main Window's Web Lock; retain confirmed records |
 | [`paired-client.js`](../src/paired-client.js) | Capability negotiation, site/actor/post bindings, complete fingerprints and paired operation contracts |
@@ -106,7 +103,7 @@ WordPress ZIP. No Composer process runs on an author's site.
 | Paired operation journal | Desktop plugin data under `journal/paired`; durable recovery evidence, not a note association or common baseline |
 | Legacy publication journal | Separate native REST recovery state; must not be repurposed as paired import state |
 | Work text, versions, owner and exact results | WordPress private plugin storage; published post state remains a separate core object |
-| Local association/initial comparison | `association/bindings.json` under the Vault plugin directory. Vault-relative path, site, actor, article and title identify the association. Revision, writer epoch and work/local/remote digests preserve the first comparison. Migrated attachment IDs map to filenames beside the note. |
+| Local association/initial comparison | `association/bindings.json` under the Vault plugin directory. Vault-relative path, site, actor, article and title identify the association. Revision, writer epoch and work/local/remote digests preserve the first comparison. Migrated attachment IDs map to filenames beside the note. Verified handback uploads map local byte digests to attachment IDs. |
 
 Exclusive creation installs a completed file without overwriting an existing
 path. Obsidian discovers this file through its normal Vault indexing. If a note

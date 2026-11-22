@@ -41,7 +41,8 @@ async function fixture(t) {
     revision: 1, epoch: 1, digest: contentDigest, media: [{ id: 5, ...source }] };
   await association.withLock((_, stage) => stage(bindingFor(draft, file.path, state.text.slice(prefix.length),
     [{ id: 5, target: asset }]))());
-  const identity = { site: { id: site }, ownerID: actor };
+  const identity = { site: { id: site }, ownerID: actor, capabilities: { upload_files: true } };
+  const attachments = new Map();
   const writer = {
     probe: async () => identity,
     getWork: async requested => {
@@ -56,19 +57,50 @@ async function fixture(t) {
         expected_content_digest: `np-content-v2:sha256:${'e'.repeat(64)}` };
       return { request, request_hash: pairedRequestHash(request) };
     },
-    getPreview: async input => {
+    getPreview: async (input, mode) => {
       state.requests.push(input);
+      state.previewMode = mode;
       if (state.previewUnavailable) throw new Error('synthetic preview unavailable');
       assert.equal(input.work_operation, state.work.operation_id);
-      return { preview: { html: '<p>Verified body</p>', receipt: 'original-preview-receipt',
+      const display = await state.previewDisplay?.(mode);
+      return { ...display, preview: { html: '<p>Verified body</p>', receipt: 'original-preview-receipt',
         claims: { ticket_id: 'f'.repeat(64), expires_at: Math.floor(Date.now() / 1000) + 300 } } };
     },
     saveWork: async (request, hash) => commit(request, hash),
     publish: async (request, hash) => commit(request, hash),
+    async uploadImage(request, hash) {
+      const { bytes, ...metadata } = request;
+      state.requests.push(metadata);
+      assert.equal(request.post, post);
+      assert.equal(request.site, site);
+      assert.equal(request.actor, actor);
+      assert.equal(request.expected_revision, state.work.revision);
+      assert.equal(request.expected_epoch, state.work.writer_epoch);
+      assert.equal(request.base, state.work.base);
+      assert.equal(pairedRequestHash(request), hash);
+      assert.equal(digest(Buffer.from(bytes, 'base64')), request.sha256);
+      if (state.pendingUpload) return;
+      const id = 40 + attachments.size;
+      const media = { id, source: { sha256: request.sha256, mime: request.mime,
+        url: `https://fixture.invalid/uploads/${id}.png` } };
+      attachments.set(id, media);
+      state.results.set(request.operation_id, { site, actor, post, action: request.action,
+        operation_id: request.operation_id, request_hash: hash, request: metadata, attachment: id,
+        media, reference: `notepress-media:${id}`, schema: 'np-media-upload-result-v1' });
+      throw new Error('synthetic lost POST response');
+    },
+    async abandonImage(input) {
+      state.requests.push(input);
+      if (state.results.has(input.operation_id)) return;
+      state.results.set(input.operation_id, { ...input, schema: 'np-media-abandoned-result-v1',
+        action: 'abandon-upload', attachment: null, files_may_remain: true });
+    },
     getOperation: async (requested, operation, hash) => {
       assert.equal(requested, post);
       state.requests.push({ action: 'get-operation', operation, hash });
-      if (state.unavailableResults) throw new Error('synthetic unavailable');
+      if (state.unavailableResults || (state.hideSecondUpload && state.results.get(operation)?.attachment === 41)) {
+        throw new Error('synthetic unavailable');
+      }
       const result = state.results.get(operation);
       assert.equal(hash, result.request_hash);
       return result;
@@ -83,9 +115,11 @@ async function fixture(t) {
     assert.equal(pairedRequestHash(request), hash);
     const published = request.action === 'publish-work';
     const previous = state.work;
+    const referenced = [...attachments.values()].filter(({ id }) => request.content?.markdown.includes(`notepress-media:${id}`));
     state.work = { ...previous, revision: previous.revision + 1, operation_id: request.operation_id,
       content_digest: request.expected_content_digest,
-      content: published ? previous.content : { ...previous.content, markdown: request.content.markdown },
+      content: published ? previous.content : { ...previous.content, markdown: request.content.markdown,
+        media: [{ id: 5, source }, ...referenced] },
       base: published ? `np-native-state-v1:sha256:${'9'.repeat(64)}` : previous.base };
     const result = { site, actor, post, action: request.action, operation_id: request.operation_id, request_hash: hash,
       writer_epoch: state.work.writer_epoch, revision: state.work.revision, base: state.work.base,
@@ -109,6 +143,10 @@ async function fixture(t) {
         read: async () => ({ text: state.text, file }),
         verifyImage: async (notePath, name, hash) => state.mediaOK && notePath === file.path &&
           name === asset && hash === assetHash,
+        readHandbackImage: async (notePath, name) => {
+          assert.equal(notePath, file.path);
+          return state.vaultImages?.[name] ?? { reason: 'missing' };
+        },
         async confirm(_path, original, output, requireCurrent) {
           requireCurrent();
           assert.equal(state.text, original.text);
@@ -118,10 +156,153 @@ async function fixture(t) {
     assert.equal((await runtime.loadBinding()).status, 'linked');
     return runtime;
   };
-  return { state, restart, journal, prefix, asset, terms, post };
+  return { state, restart, journal, prefix, asset, terms, post, identity, association };
 }
 
 const act = (runtime, action) => runtime.authorAction(action, runtime.snapshot().author);
+
+test('theme preview refreshes the saved revision with pending local edits and falls back without writing', async t => {
+  const { state, restart, journal, post } = await fixture(t);
+  const runtime = await restart();
+  state.text += '\nPending local edit\n';
+  assert.equal((await runtime.checkBinding()).status, 'local');
+  const theme = () => runtime.authorAction('preview', runtime.snapshot().author, 'theme');
+  const before = runtime.snapshot().author;
+  assert.equal((await theme()).status, 'local');
+  const legacy = runtime.snapshot().author.preview;
+  assert.equal(legacy.mode, 'builtin');
+  assert.equal(legacy.notice, undefined);
+  assert.equal((await runtime.authorAction('preview', before, 'builtin')).status, 'stale');
+  state.previewDisplay = mode => {
+    assert.equal(mode, 'theme');
+    return { display_mode: 'theme', display_notice: 'Active theme', document: '<body>Theme</body>' };
+  };
+  assert.equal((await theme()).status, 'local');
+  assert.equal(runtime.snapshot().author.preview.document, '<body>Theme</body>');
+  state.previewDisplay = () => ({ display_mode: 'builtin', display_notice: 'Unsupported block' });
+  assert.equal((await theme()).status, 'local');
+  assert.equal(runtime.snapshot().author.preview.notice, 'Unsupported block');
+  assert.equal((await act(runtime, 'publish')).status, 'local');
+  state.previewUnavailable = true;
+  assert.equal((await theme()).status, 'local');
+  assert.equal(runtime.snapshot().author.themePreviewFailed, true);
+  assert.ok(state.requests.every(request => request.schema === 'np-preview-request-v1' &&
+    request.post === post && request.revision === 1));
+  assert.equal((await journal.load()).slot, null);
+});
+
+test('site preview drops a response if the work changes while a mode request is in flight', async t => {
+  const { state, restart } = await fixture(t);
+  const runtime = await restart();
+  await runtime.checkBinding();
+  let started, release;
+  const requested = new Promise(resolve => { started = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  state.previewDisplay = async () => { started(); await held; };
+  const reviewed = runtime.snapshot().author;
+  const rendering = runtime.authorAction('preview', reviewed, 'theme');
+  await requested;
+  assert.equal((await runtime.authorAction('preview', reviewed, 'builtin')).status, 'busy');
+  state.work.revision += 1;
+  release();
+  assert.equal((await rendering).status, 'changed');
+  assert.equal(runtime.snapshot().author.preview, undefined);
+});
+
+test('reviewed paste embeds recover the original second upload across restart and share one attachment per image', async t => {
+  const { state, restart, journal, association, post } = await fixture(t);
+  state.vaultImages = {
+    'Pasted image 1.png': { path: 'attachments/Pasted image 1.png', bytes: Buffer.from('first'), mime: 'image/png' },
+    'shots/Pasted image 2.jpg': { path: 'shots/Pasted image 2.jpg', bytes: Buffer.from('second'), mime: 'image/jpeg' },
+  };
+  state.text += '\r\n> ![[Pasted image 1.png]]\r\n\r\n![second](<shots/Pasted image 2.jpg> "caption")\n' +
+    '\n- ![[Pasted image 1.png|Again]]\n\n`![[example.png]]`\n';
+  const local = state.text;
+  const runtime = await restart();
+  assert.equal((await runtime.checkBinding()).status, 'local');
+  assert.deepEqual(runtime.snapshot().author.uploadFiles, ['attachments/Pasted image 1.png', 'shots/Pasted image 2.jpg']);
+  assert.equal(state.requests.length, 0);
+  state.hideSecondUpload = true;
+  assert.equal((await act(runtime, 'save')).status, 'upload-pending');
+  assert.equal(state.work.revision, 1);
+  const original = (await journal.load()).slot.intent;
+  assert.equal(original.action, 'upload-image');
+  const uploads = () => state.requests.filter(request => request.action === 'upload-image');
+  assert.equal(uploads().length, 2);
+  assert.deepEqual((await association.list())[0].uploads, { [digest('first')]: 40 });
+  const reopened = await restart();
+  assert.equal((await reopened.checkBinding()).status, 'upload-pending');
+  assert.equal((await act(reopened, 'recover')).status, 'upload-pending');
+  assert.equal((await journal.load()).slot.intent.operation_id, original.operation_id);
+  state.hideSecondUpload = false;
+  assert.equal((await act(reopened, 'recover')).status, 'local');
+  assert.deepEqual(reopened.snapshot().author.uploadFiles, []);
+  assert.equal(state.work.revision, 1);
+  assert.equal((await act(reopened, 'save')).status, 'preview');
+  assert.equal(uploads().length, 2);
+  assert.equal(state.work.post, post);
+  assert.equal(state.work.revision, 2);
+  assert.match(state.work.content.markdown, /> !\[Pasted image 1.png\]\(notepress-media:40\)/u);
+  assert.match(state.work.content.markdown, /!\[second\]\(notepress-media:41 "caption"\)/u);
+  assert.match(state.work.content.markdown, /- !\[Again\]\(notepress-media:40\)/u);
+  assert.match(state.work.content.markdown, /`!\[\[example.png\]\]`/u);
+  assert.equal(state.work.content.markdown.match(/notepress-media:40/gu).length, 2);
+  assert.equal(reopened.snapshot().author.preview.imageUrls.length, 3);
+  assert.equal(state.text, local);
+  assert.equal((await journal.load()).slot, null);
+  assert.equal(state.requests.some(request => request.action === 'publish-work'), false);
+});
+
+test('an unresolved upload can be explicitly ended by original identity before a newly confirmed retry', async t => {
+  const { state, restart, journal } = await fixture(t);
+  state.vaultImages = { 'paste.png': { path: 'paste.png', bytes: Buffer.from('image'), mime: 'image/png' } };
+  state.text += '\n![[paste.png]]';
+  const runtime = await restart();
+  await runtime.checkBinding();
+  state.pendingUpload = true;
+  assert.equal((await act(runtime, 'save')).status, 'upload-pending');
+  const original = (await journal.load()).slot.intent;
+  assert.equal((await act(runtime, 'abandon-upload')).status, 'local');
+  assert.equal((await journal.load()).slot, null);
+  const fence = state.requests.find(request => request.schema === 'np-media-abandon-request-v1');
+  assert.equal(fence.operation_id, original.operation_id);
+  assert.equal(fence.request_hash, original.request_hash);
+  assert.equal(state.requests.filter(request => request.action === 'upload-image').length, 1);
+  state.pendingUpload = false;
+  assert.equal((await act(runtime, 'save')).status, 'preview');
+  assert.notEqual(state.requests.filter(request => request.action === 'upload-image').at(-1).operation_id, original.operation_id);
+});
+
+test('missing, ambiguous and remote references identify their body lines before any write', async t => {
+  const { state, restart } = await fixture(t);
+  state.vaultImages = { 'duplicate.png': { reason: 'ambiguous' } };
+  state.text += '\n![[missing.png]]\n![[duplicate.png]]\n![remote](https://example.invalid/a.png)\n';
+  const runtime = await restart();
+  assert.equal((await runtime.checkBinding()).status, 'unsupported-image');
+  assert.deepEqual(runtime.snapshot().author.imageIssues, [
+    { reference: 'missing.png', line: 5, reason: 'missing' },
+    { reference: 'duplicate.png', line: 6, reason: 'ambiguous' },
+    { reference: 'https://example.invalid/a.png', line: 7, reason: 'remote' },
+  ]);
+  assert.equal(state.requests.length, 0);
+});
+
+test('a changed file at the same path requires fresh confirmation and missing upload permissions block dispatch', async t => {
+  const { state, restart, identity } = await fixture(t);
+  const image = { path: 'paste.png', bytes: Buffer.from('first'), mime: 'image/png' };
+  state.vaultImages = { 'paste.png': image };
+  state.text += '\n![[paste.png]]';
+  const runtime = await restart();
+  identity.capabilities.upload_files = false;
+  assert.equal((await runtime.checkBinding()).status, 'upload-forbidden');
+  identity.capabilities.upload_files = true;
+  assert.equal((await runtime.checkBinding()).status, 'local');
+  image.bytes = Buffer.from('second');
+  assert.equal((await act(runtime, 'save')).status, 'local');
+  assert.equal(state.requests.length, 0);
+  assert.equal((await act(runtime, 'save')).status, 'preview');
+  assert.equal(state.requests.find(request => request.action === 'upload-image').sha256, digest('second'));
+});
 
 test('handback preserves metadata, restores mapped images, and publishes only after shown-version qualification', async t => {
   const { state, restart, journal, terms, post } = await fixture(t);
