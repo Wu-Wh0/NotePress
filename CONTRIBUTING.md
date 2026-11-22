@@ -70,7 +70,7 @@ The Obsidian build includes `LICENSE` and appends bundled runtime licenses to `T
 2. Agree on the user-visible result, the relevant entry point and how to tell the work is complete. Small fixes can use the task conversation. Features, protocol changes and architecture changes also need a clear data boundary and acceptance examples before implementation.
 3. Use the simplest implementation that satisfies those examples. When handing off work, give the implementation owner the baseline, expected result, edit scope and verification. Keep one writer per checkout. Add an independent review when the risk calls for a separate judgment.
 
-Keep shared usage, architecture and protocol knowledge in their existing documents. Use an existing Issue or PR for shared decisions and verification results. `.local/CURRENT.md` can hold the current owner, decisions and next action when work spans sessions. Shared commands and builds must work without local files.
+Keep shared usage in the README, module and data ownership in [architecture](docs/architecture.md), and interface contracts in [protocol](docs/protocol.md). Use an existing Issue or PR for shared decisions and verification results. The repository root is the source checkout. `Workspace/` holds private material, with `Workspace/CURRENT.md` as the local handoff when work spans sessions. `worktree/` is available for local Git worktrees managed by Git or the workspace host. Both directories are ignored. Shared commands and builds must work without them.
 
 ## Pull requests
 
