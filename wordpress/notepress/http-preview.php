@@ -427,10 +427,52 @@ function theme_blocks($blocks, $theme, $article, &$budget, $depth = 0, $parts = 
     return $html;
 }
 
+function classic_theme_document($body, $content, $post_id, $theme) {
+    if ($theme->get_stylesheet() !== 'Wh0-0_theme' || $theme->get_template() !== 'Wh0-0_theme' ||
+        $theme->get('Version') !== '0.2.0') {
+        throw new ThemePreviewUnavailable('活动经典主题没有受支持的文章区。');
+    }
+    $root = realpath($theme->get_stylesheet_directory());
+    $slug = get_post_field('post_name', $post_id, 'raw');
+    $decoded_slug = urldecode($slug);
+    if ($root === false || get_page_template_slug($post_id) || file_exists($root . '/single-post.php') ||
+        ($slug !== '' && (!preg_match('/\A[a-z0-9_%\-]+\z/D', $slug) ||
+            strpbrk($decoded_slug, "/\\") !== false || str_contains($decoded_slug, "\0") ||
+            file_exists($root . '/single-post-' . $slug . '.php') ||
+            file_exists($root . '/single-post-' . $decoded_slug . '.php')))) {
+        throw new ThemePreviewUnavailable('文章使用了未经核对的经典主题模板。');
+    }
+    $reference = [
+        'single.php' => '43ac503f3c40cbd7eb82025e4ced37b63edf3af3c901e6e50e1821f98f2851af',
+        'assets/shared.css' => '58d95c6538b9a64ff4058ead963a712f79b3b41de1292ca2f0f52f3a54b00e4d',
+        'assets/reading.css' => 'fa8ad96aa581cb259417a35554d4718321322bd32b829c16d375787670aa5f6b',
+        'wordpress-reading.css' => 'a70df58d899f4701a372197a15f15d4749e79d8917e5ad3b84da6e5f697852f1',
+    ];
+    foreach ($reference as $file => $digest) {
+        $path = realpath($root . '/' . $file);
+        if ($path === false || !str_starts_with($path, $root . DIRECTORY_SEPARATOR) ||
+            !is_file($path) || !is_readable($path) || filesize($path) > 65536 ||
+            hash_file('sha256', $path) !== $digest) {
+            throw new ThemePreviewUnavailable('经典主题的文章模板或样式与已核对版本不一致。');
+        }
+    }
+    $css = file_get_contents(__DIR__ . '/classic-preview.css', false, null, 0, 8193);
+    $html = '<main class="np-classic"><article><header class="reading-heading"><h1 class="article-title">' .
+        esc_html($content->title) . '</h1></header><div class="article-body">' .
+        theme_figures($body, $content) . '</div></article></main>';
+    if (!is_string($css) || $css === '' || strlen($css) > 8192 || !theme_css_allowed($css) || strlen($html) > 1700000) {
+        throw new ThemePreviewUnavailable('经典主题样式或预览尺寸超出支持范围。');
+    }
+    return [$html, $css, '活动经典主题预览 · Wh0-0_theme（仅文章区）'];
+}
+
 function theme_document($body, $content, $post_id) {
     $theme = wp_get_theme();
-    if (!$theme->exists() || !$theme->is_block_theme()) {
-        throw new ThemePreviewUnavailable('活动主题不是可用的区块主题。');
+    if (!$theme->exists()) {
+        throw new ThemePreviewUnavailable('无法读取活动主题。');
+    }
+    if (!$theme->is_block_theme()) {
+        return classic_theme_document($body, $content, $post_id, $theme);
     }
     $assigned = get_page_template_slug($post_id);
     $slug = get_post_field('post_name', $post_id, 'raw');
@@ -446,25 +488,7 @@ function theme_document($body, $content, $post_id) {
     if ($source === null) {
         throw new ThemePreviewUnavailable('缺少可用的单篇模板。');
     }
-    $captions = [];
-    foreach ($content->media as $media) {
-        if (trim($media->caption) !== '') {
-            $captions[$media->source->url] = mb_strcut(wp_strip_all_tags($media->caption), 0, 2048, 'UTF-8');
-        }
-    }
-    $caption_bytes = 0;
-    $body = preg_replace_callback('~<p>(<img\b[^<>]*>)</p>~i', static function ($match) use ($captions, &$caption_bytes) {
-        $image = new \WP_HTML_Tag_Processor($match[1]);
-        $image->next_tag('IMG');
-        $caption = esc_html($captions[$image->get_attribute('src')] ?? '');
-        $caption_bytes += strlen($caption);
-        if ($caption_bytes > 262144) {
-            throw new ThemePreviewUnavailable('图注超出预览限制。');
-        }
-        return '<figure class="wp-block-image">' . $match[1] .
-            ($caption === '' ? '' : '<figcaption class="wp-element-caption">' . $caption . '</figcaption>') .
-            '</figure>';
-    }, $body);
+    $body = theme_figures($body, $content);
     $budget = ['blocks' => 0, 'titles' => 0, 'bodies' => 0, 'omitted' => 0, 'bytes' => strlen($source)];
     $html = theme_blocks((new \WP_Block_Parser())->parse($source), $theme,
         ['title' => $content->title, 'body' => $body], $budget);
@@ -480,7 +504,30 @@ function theme_document($body, $content, $post_id) {
     $css .= '.wp-block-post-content img,.wp-block-image img{max-width:100%;height:auto}' .
         '.wp-block-image{margin-inline:0}.wp-block-columns{display:flex;gap:var(--wp--style--block-gap,1em);flex-wrap:wrap}' .
         '.wp-block-column{min-width:0;flex:1}';
-    return ['<div class="wp-site-blocks">' . $html . '</div>', $css, $theme->get('Name'), $budget['omitted']];
+    return ['<div class="wp-site-blocks">' . $html . '</div>', $css,
+        '活动区块主题预览 · ' . $theme->get('Name') . ($budget['omitted'] ? '（仅文章区，已略过站点外围区块）' : '')];
+}
+
+function theme_figures($body, $content) {
+    $captions = [];
+    foreach ($content->media as $media) {
+        if (trim($media->caption) !== '') {
+            $captions[$media->source->url] = mb_strcut(wp_strip_all_tags($media->caption), 0, 2048, 'UTF-8');
+        }
+    }
+    $caption_bytes = 0;
+    return preg_replace_callback('~<p>(<img\b[^<>]*>)</p>~i', static function ($match) use ($captions, &$caption_bytes) {
+        $image = new \WP_HTML_Tag_Processor($match[1]);
+        $image->next_tag('IMG');
+        $caption = esc_html($captions[$image->get_attribute('src')] ?? '');
+        $caption_bytes += strlen($caption);
+        if ($caption_bytes > 262144) {
+            throw new ThemePreviewUnavailable('图注超出预览限制。');
+        }
+        return '<figure class="wp-block-image">' . $match[1] .
+            ($caption === '' ? '' : '<figcaption class="wp-element-caption">' . $caption . '</figcaption>') .
+            '</figure>';
+    }, $body);
 }
 
 function document($preview, $theme_content = null, &$display_notice = null, &$display_mode = null) {
@@ -520,9 +567,8 @@ function document($preview, $theme_content = null, &$display_notice = null, &$di
     $display_mode = 'builtin';
     if ($theme_content !== null) {
         try {
-            [$body, $css, $name, $omitted] = theme_document($body, $theme_content, $preview['claims']['post']);
+            [$body, $css, $display_notice] = theme_document($body, $theme_content, $preview['claims']['post']);
             $display_mode = 'theme';
-            $display_notice = '活动区块主题预览 · ' . $name . ($omitted ? '（仅文章区，已略过站点外围区块）' : '');
         } catch (ThemePreviewUnavailable $failure) {
             $display_notice = '内置预览。' . $failure->getMessage();
         } catch (\Throwable $failure) {
@@ -637,7 +683,7 @@ function page() {
         '<button type="button" class="button" id="notepress-author-release" disabled>解除当前管理</button></details>' .
         '<h2>预览与发布</h2><p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
         '<p><button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button> ' .
-        '<label><input type="checkbox" id="notepress-preview-theme"> 使用活动区块主题</label></p>' .
+        '<label><input type="checkbox" id="notepress-preview-theme"> 使用活动主题预览</label></p>' .
         '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe>' .
         '<p class="notepress-author-actions"><button type="button" class="button button-primary" id="notepress-author-publish" disabled>发布到原文章</button> ' .
         '<a id="notepress-public-link" hidden>查看已核实的公开文章</a></p></div>';

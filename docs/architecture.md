@@ -24,24 +24,25 @@ Developer tools and isolated integration fixtures are not author prerequisites.
 ### Optional site renderer
 
 Obsidian edits the local note and WordPress owns the saved work revision.
-The site preview can show the built-in render or the article area of the
-active WordPress block theme. WordPress qualifies the selected revision
-before rendering supported single-post templates, template parts and
-structured Global Styles. Obsidian rechecks the revision, keeps only the
+The site preview can show the built-in render or the article area of a
+supported active WordPress theme. WordPress qualifies the selected revision
+before rendering supported block templates, template parts and structured
+Global Styles, or projecting the reviewed `Wh0-0_theme` 0.2.0 classic
+article area with bundled styles. Obsidian rechecks the revision, keeps only the
 reviewed HTTPS image URLs and supported inline styles, then displays the
 result in its sandboxed iframe. Manual refresh requests the saved revision
 again. Vault CSS applies to local preview, including edits awaiting handback.
+The local frame can also place its existing title above or below the body in
+the article container. The optional layout is applied to the frame only.
 
 The built-in fallback explains unsupported themes or blocks. The same
 original receipt qualifies an explicit publication in both display modes.
-Classic theme rendering, external renderers and automatic updates in an
-open site preview remain unimplemented. The [custom single-post example](../wordpress/README.md#custom-single-post-template)
+The classic projection covers the work title, body and verified image
+captions. External renderers and automatic updates in an open site preview
+remain unimplemented. The [custom single-post example](../wordpress/README.md#custom-single-post-template)
 uses WordPress blocks for article structure. The [Vault CSS example](../README.md#local-preview-css)
 uses the existing local article wrapper for background, width and border.
-These examples require no local structure setting. Issue #17 remains a
-separate request for bounded local preview templates, such as placing the
-title in a fixed region or adding an excerpt area. Any future local template
-would keep structure and styles separate from the publication contract.
+These examples require no local structure setting.
 
 ## Desktop entry and dependencies
 

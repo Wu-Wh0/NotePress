@@ -27,9 +27,8 @@ Activation, deactivation and uninstall do not adopt articles or delete their dat
 ## Active Theme Preview
 
 On the NotePress writing page, save and check the current Markdown draft.
-Select **使用活动区块主题** and click **检查并预览**. Click it again after saving
-template, template part or Global Styles changes. The preview uses the active
-block theme's single-post layout. It displays the reviewed title and Markdown,
+Select **使用活动主题预览** and click **检查并预览**. Click it again to read the
+saved revision and active theme. The preview displays the reviewed title and Markdown,
 with attachment captions for standalone images when available.
 
 Supported templates contain one Post Title and one Post Content block, with
@@ -40,7 +39,7 @@ use the built-in preview and show a reason. Theme scripts, font downloads,
 custom CSS and other theme resources stay out of the sandbox. The preview
 uses the same saved draft and publication confirmation flow in either mode.
 
-In Obsidian, choose **Active block theme preview** in the linked article
+In Obsidian, choose **Active theme preview** in the linked article
 check, then use **Refresh site preview** after saving site style changes.
 The heading identifies the saved work revision. **Built-in site preview**
 switches back. Unhanded edits remain available in Obsidian’s local preview.
@@ -50,6 +49,13 @@ bundled header and footer patterns, featured image, byline, terms, adjacent
 post links, comments and more-posts query. The preview displays images and
 captions from the reviewed Markdown draft. Other patterns still trigger the
 built-in preview.
+
+The classic `Wh0-0_theme` 0.2.0 profile checks the default single-post
+template and reference stylesheet hashes. Its bundled article layout covers
+the title, body and captions with system light/dark colors. Site navigation,
+date and category metadata, excerpt, interactive directory and comments are
+outside this article area. Custom single-post templates and other classic
+themes show the built-in preview with a reason.
 
 ### Custom single-post template
 

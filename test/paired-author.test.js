@@ -137,7 +137,8 @@ async function fixture(t) {
   const journal = createPairedJournal({ directory: path.join(root, 'journal'), site, actor, locks, client: writer });
   const restart = async () => {
     const runtime = createPairedArticleRuntime({ ownerWindow: owner, isOwnerCurrent: () => true,
-      getSettings: () => ({ username: 'fixture', siteUrl: 'https://fixture.invalid', secretRef: 'fixture' }),
+      getSettings: () => ({ username: 'fixture', siteUrl: 'https://fixture.invalid', secretRef: 'fixture',
+        ...state.previewSettings }),
       getSecret: () => 'fixture', getSelectionContext: () => ({ file }), createWriter: () => writer,
       notes: {
         read: async () => ({ text: state.text, file }),
@@ -331,6 +332,30 @@ test('handback preserves metadata, restores mapped images, and publishes only af
   assert.equal((await reopened.checkBinding()).status, 'aligned');
   assert.equal(reopened.snapshot().binding.revision, 1);
   assert.equal(reopened.snapshot().binding.checkpoint.revision, 3);
+});
+
+test('local title placement preserves the site preview input and qualified publication request', async t => {
+  const run = async (initialSettings, publicationSettings) => {
+    const { state, restart } = await fixture(t);
+    state.previewSettings = initialSettings;
+    state.previewDisplay = () => ({ display_mode: 'theme', document: '<body>Theme body</body>' });
+    const runtime = await restart();
+    assert.equal((await runtime.checkBinding()).status, 'aligned');
+    assert.equal((await runtime.authorAction('preview', runtime.snapshot().author, 'theme')).status, 'preview');
+    const { html, document } = runtime.snapshot().author.preview;
+    state.previewSettings = publicationSettings;
+    assert.equal((await act(runtime, 'publish')).status, 'published');
+    const preview = state.requests.find(request => request.schema === 'np-preview-request-v1');
+    const { operation_id, ...publication } = state.requests.find(request => request.action === 'publish-work');
+    assert.ok(operation_id);
+    return { preview, publication, html, document, content: state.publicSource.version.content };
+  };
+  const defaults = await run({}, {});
+  const changed = await run({ previewLayout: 'header' }, { previewLayout: 'footer' });
+  assert.deepEqual(changed, defaults);
+  assert.equal(changed.publication.content, null);
+  assert.equal(changed.publication.expected_content_digest, changed.preview.content_digest);
+  assert.equal(changed.publication.preview_receipt, 'original-preview-receipt');
 });
 
 test('preview failure leaves verified handback intact and retry does not repeat that write', async t => {

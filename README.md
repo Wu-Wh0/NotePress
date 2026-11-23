@@ -87,6 +87,10 @@ If both directories already exist, stop and resolve the conflict; do not merge t
 
 For old-site image URLs or root-relative `/images/` paths, deliberately move the image into your vault and update the reference. NotePress does not migrate or download these images automatically.
 
+### Local preview title position
+
+In **Settings → NotePress → Local preview title position**, choose **Article header** or **Article footer** to place the title in its own section inside the local preview article. Choose **Default** to restore the original layout. Vault CSS can style `article > header`, `article > footer` and `.article-body` in either optional layout. The setting affects only the local preview.
+
 ### Local preview CSS
 
 Create `styles/blog.css` in the Vault and paste in this example. In **Settings → NotePress → Local preview CSS**, enter `styles/blog.css`. Run **Open blog preview** to see the lavender background and article border. Clear the setting to restore the built-in style. Saved file changes refresh locally, and invalid or missing files fall back with a warning.
@@ -163,7 +167,7 @@ Open the associated note and run **Check current note article association** to c
 
 Paste PNG or JPEG screenshots into the associated note as usual. The check lists the files to upload. **Confirm upload and hand back work draft** uploads them to the linked article and saves the draft. Repeated references share one WordPress attachment, and the note keeps its local links. The check flags remote images. If an upload result is uncertain, check the original operation and confirm handback again. The confirmed attachments are reused.
 
-For an associated screenshot draft, paste the image, run **Check current note article association**, review the uploads and confirm handback. Then open **Active block theme preview** and verify the saved revision and images. Use **Refresh site preview** after saving site style changes. Publication requires its own confirmation. The preview explains why an unsupported theme or block triggers built-in fallback.
+For an associated screenshot draft, paste the image, run **Check current note article association**, review the uploads and confirm handback. Then open **Active theme preview** and verify the saved revision and images. Use **Refresh site preview** to read the saved revision and theme again. Publication requires its own confirmation. The preview explains why an unsupported theme or block triggers built-in fallback.
 
 Local preview uses image files in the Vault. A raw `notepress-media:` reference copied from the WordPress draft is unsupported in local preview. Normal screenshot handback keeps the original local links, and import rewrites references for images it successfully retrieves.
 

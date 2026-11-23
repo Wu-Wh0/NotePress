@@ -90,7 +90,25 @@ async function inspectLegacyInstallation(adapter, configDir, pluginId) {
 
 function pluginSettings(value) {
   const source = value && typeof value === 'object' ? value : {};
-  return { ...sanitizeSettings(source), uiLanguage: normalizeLocale(source.uiLanguage) };
+  const layout = normalizePreviewLayout(source.previewLayout);
+  return { ...sanitizeSettings(source), uiLanguage: normalizeLocale(source.uiLanguage),
+    ...(layout ? { previewLayout: layout } : {}) };
+}
+
+function normalizePreviewLayout(value) {
+  return value === 'header' || value === 'footer' ? value : '';
+}
+
+function layoutPreviewArticle(html, layout) {
+  const position = normalizePreviewLayout(layout);
+  if (!position) return html;
+  const article = /^(<article>)(<h1 class="article-title">[^<]*<\/h1>)([\s\S]*)(<\/article>)$/.exec(html);
+  if (!article) return html;
+  const [, open, title, body, close] = article;
+  const content = `<div class="article-body">${body}</div>`;
+  return open + (position === 'header'
+    ? `<header>${title}</header>${content}`
+    : `${content}<footer>${title}</footer>`) + close;
 }
 
 async function readSelectedSource(app, file) {
@@ -157,7 +175,7 @@ function articleWithoutLinks(html) {
     .replace(/<\/a\s*>/gi, '</span>');
 }
 
-function buildFrameDocument(html, katexCss = '', localImages = new Map(), customCss = '', light = false) {
+function buildFrameDocument(html, katexCss = '', localImages = new Map(), customCss = '', light = false, layout = '') {
   const palette = light
     ? ':root{color-scheme:light;--background-primary:#fff;--text-normal:#222;--text-accent:#5940a4}'
     : ':root{color-scheme:dark}';
@@ -165,7 +183,7 @@ function buildFrameDocument(html, katexCss = '', localImages = new Map(), custom
   // Renderer output contains quoted raster-image src attributes. Blob URLs
   // belong to the parent origin and cannot load in an opaque sandbox frame.
   // Only substitute data backed by the controller's already bounded reads.
-  const body = articleWithoutLinks(html).replace(/\bsrc="(blob:[^"]*)"/g, (_attribute, url) => {
+  const body = layoutPreviewArticle(articleWithoutLinks(html), layout).replace(/\bsrc="(blob:[^"]*)"/g, (_attribute, url) => {
     const data = localImages.get(url);
     return typeof data === 'string' && /^data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,[A-Za-z0-9+/]+={0,2}$/.test(data)
       ? `src="${data}"` : '';
@@ -278,7 +296,7 @@ class BlogPreviewView extends ItemView {
     if (!this.frame || !this.preview) return;
     const light = this.contentEl.ownerDocument?.body?.classList.contains('theme-light');
     this.frame.srcdoc = buildFrameDocument(this.preview.html, localKatexCss(),
-      this.plugin.previewImages, this.plugin.customCss, light);
+      this.plugin.previewImages, this.plugin.customCss, light, this.plugin.settings.previewLayout);
   }
 
   setBusy(value) {
@@ -336,6 +354,15 @@ class BlogSettingsTab extends PluginSettingTab {
       .addText(text => text.setPlaceholder('styles/blog.css').setValue(this.plugin.settings.previewCssPath || '')
         .onChange(value => { void this.plugin.updateSetting('previewCssPath', value); }));
     new Setting(containerEl)
+      .setName(t('settings.previewLayout'))
+      .setDesc(t('settings.previewLayoutDescription'))
+      .addDropdown(dropdown => dropdown
+        .addOption('', t('settings.previewLayoutDefault'))
+        .addOption('header', t('settings.previewLayoutHeader'))
+        .addOption('footer', t('settings.previewLayoutFooter'))
+        .setValue(this.plugin.settings.previewLayout || '')
+        .onChange(value => { void this.plugin.updateSetting('previewLayout', value); }));
+    new Setting(containerEl)
       .setName(t('settings.connection'))
       .setDesc(t('settings.connectionDescription'))
       .addButton((button) => button.setButtonText(t('settings.connectionButton')).onClick(async () => {
@@ -380,7 +407,7 @@ class NativeWordPressPlugin extends Plugin {
     this.settings = pluginSettings(stored);
     if (this.legacyInstallState.blocked) new Notice(this.text('notice.legacyInstallMigration'), 8000);
     const hasUnknownSettings = stored && typeof stored === 'object' && !Array.isArray(stored)
-      && Object.keys(stored).some((key) => !['siteUrl', 'username', 'secretRef', 'previewCssPath', 'uiLanguage'].includes(key));
+      && Object.keys(stored).some((key) => !['siteUrl', 'username', 'secretRef', 'previewCssPath', 'previewLayout', 'uiLanguage'].includes(key));
     if (hasUnknownSettings) {
       try { await this.saveData({ ...this.settings }); } catch {
         this.settings.secretRef = '';
@@ -646,21 +673,26 @@ class NativeWordPressPlugin extends Plugin {
       new Notice(this.text('notice.legacyInstallMigration'), 8000);
       return;
     }
-    if (!['siteUrl', 'username', 'secretRef', 'previewCssPath'].includes(key)) return;
+    if (!['siteUrl', 'username', 'secretRef', 'previewCssPath', 'previewLayout'].includes(key)) return;
     this.settings = pluginSettings({ ...this.settings, [key]: value });
-    this.invalidatePairedRecovery();
-    this.controller.setSettings();
-    if (key !== 'previewCssPath') {
-      this.lastPreview = null;
-      this.currentView?.update(null);
+    if (key === 'previewLayout') {
+      this.currentView?.renderFrame();
+    } else {
+      this.invalidatePairedRecovery();
+      this.controller.setSettings();
+      if (key === 'previewCssPath') {
+        this.refreshStyle();
+      } else {
+        this.lastPreview = null;
+        this.currentView?.update(null);
+      }
     }
-    if (key === 'previewCssPath') this.refreshStyle();
     const snapshot = { ...this.settings };
     this._settingsSave = (this._settingsSave || Promise.resolve()).catch(() => {}).then(() => this.saveData(snapshot));
     try { await this._settingsSave; } catch {
       new Notice(this.text('notice.settingsSaveFailed'), 5000);
     }
-    this.scheduleRefresh();
+    if (key !== 'previewLayout') this.scheduleRefresh();
   }
 
   async updateLocale(value) {

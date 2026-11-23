@@ -1673,7 +1673,12 @@ the qualification request. WordPress returns `display_mode` (`theme` or
 can omit those fields. The Obsidian viewer uses the original filtered HTML
 for a built-in fallback, with the server reason when available. Theme results
 are sanitized again in Obsidian with the same reviewed, same-origin HTTPS
-image URLs. Only bounded inline theme CSS is accepted. A second work read
+image URLs. Only bounded inline theme CSS is accepted. For the reviewed
+classic article profile, the server checks the active theme, default template
+and reference file digests, then uses its own static markup and CSS. It does
+not invoke classic templates, content filters, shortcodes or theme assets
+to generate the preview. Unsupported classic templates fall back to built-in.
+A second work read
 checks that the displayed revision and digest are still current. Work
 previews with unhanded local edits do not show a publication action.
 

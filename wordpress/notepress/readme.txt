@@ -1,7 +1,7 @@
 === NotePress ===
 Requires at least: 7.1.4
 Requires PHP: 8.3
-Stable tag: 0.3.3
+Stable tag: 0.3.4
 License: GPL-3.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
@@ -12,6 +12,10 @@ Database compatibility verified on WordPress 7.1.5 / PHP 8.3.36 with MySQL
 native wpdb with mysqli, and InnoDB.
 
 == Changelog ==
+= 0.3.4 =
+* Preview the reviewed Wh0-0_theme 0.2.0 classic article area with responsive images and attachment captions.
+* Fall back to the built-in preview when the active classic theme or single-post template is unsupported.
+
 = 0.3.3 =
 * Enable activation and controlled writes on MySQL 8.0.46 with native wpdb and InnoDB.
 * Refuse a controlled write safely when the MySQL permission recheck conflicts with a concurrent role update.
