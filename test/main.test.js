@@ -930,6 +930,53 @@ test('custom CSS overrides built-in styling without changing sandbox or offline 
   }
 });
 
+test('local preview positions a single escaped title and preserves CSS, images and the sandbox policy', () => {
+  const main = loadMainWithSyntheticModules();
+  const title = '<h1 class="article-title">&lt;Synthetic&gt;</h1>';
+  const body = '<p>Body</p><img src="blob:local">';
+  const article = `<article>${title}${body}</article>`;
+  const images = new Map([['blob:local', 'data:image/png;base64,AAAA']]);
+  const css = 'article{color:tomato}';
+  const frame = layout => main.buildFrameDocument(article, '', images, css, false, layout);
+  const displayedBody = body.replace('blob:local', images.get('blob:local'));
+  assert.ok(frame().includes(`<article>${title}${displayedBody}</article>`));
+  assert.ok(frame('header').includes(`<article><header>${title}</header><div class="article-body">${displayedBody}</div></article>`));
+  assert.ok(frame('footer').includes(`<article><div class="article-body">${displayedBody}</div><footer>${title}</footer></article>`));
+  assert.equal(frame('<script>'), frame());
+  assert.equal(main.buildFrameDocument('<p>Body</p>', '', images, css, false, 'header'),
+    main.buildFrameDocument('<p>Body</p>', '', images, css));
+  assert.ok(frame('header').includes(css));
+  assert.match(frame('footer'), /connect-src 'none'/);
+});
+
+test('local structure setting only repaints the frame and can be cleared', async () => {
+  const main = loadMainWithSyntheticModules();
+  const { app } = makeApp();
+  const plugin = new main(app, { id: 'synthetic-wordpress' });
+  await plugin.onload();
+  const view = plugin.viewFactory({});
+  await view.onOpen();
+  await plugin.controller.refresh();
+  const original = plugin.lastPreview;
+  const defaultFrame = view.frame.srcdoc;
+  plugin.controller.setSettings = () => assert.fail('controller settings changed');
+  plugin.invalidatePairedRecovery = () => assert.fail('paired session invalidated');
+  plugin.scheduleRefresh = () => assert.fail('preview input refreshed');
+  await plugin.updateSetting('previewLayout', 'header');
+  assert.equal(plugin.savedData.previewLayout, 'header');
+  await plugin.updateSetting('previewLayout', 'footer');
+  assert.equal(plugin.savedData.previewLayout, 'footer');
+  assert.equal(plugin.lastPreview, original);
+  await plugin.updateSetting('previewLayout', 'invalid');
+  assert.equal(plugin.savedData.previewLayout, undefined);
+  await plugin.updateSetting('previewLayout', 'header');
+  await plugin.updateSetting('previewLayout', '');
+  assert.equal(plugin.savedData.previewLayout, undefined);
+  assert.equal(view.frame.srcdoc, defaultFrame);
+  delete plugin.invalidatePairedRecovery;
+  await plugin.onunload();
+});
+
 test('local stylesheet persists, refreshes on modify/delete/rename and clears without network writes', async () => {
   const main = loadMainWithSyntheticModules();
   const { app, listeners } = makeApp();

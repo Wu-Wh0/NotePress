@@ -30,6 +30,7 @@ for (const [entry, source] of Object.entries({
   'notepress/media-upload.php': 'wordpress/notepress/media-upload.php',
   'notepress/preview.php': 'wordpress/notepress/preview.php',
   'notepress/http-preview.php': 'wordpress/notepress/http-preview.php',
+  'notepress/classic-preview.css': 'wordpress/notepress/classic-preview.css',
   'notepress/preview-viewer.js': 'wordpress/notepress/preview-viewer.js',
   'notepress/author.css': 'wordpress/notepress/author.css',
   'notepress/readme.txt': 'wordpress/notepress/readme.txt',

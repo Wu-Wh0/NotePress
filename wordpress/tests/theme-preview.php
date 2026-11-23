@@ -150,6 +150,34 @@ verify($public() === $public_before, 'public_http_body_unchanged');
 verify($state() === $before, 'selected_fixture_rows_and_files_unchanged');
 verify(\NotePress\Storage\encode(read_work($site, $post_id)) === \NotePress\Storage\encode($current),
     'reviewed_work_identity_and_content_unchanged');
+
+if (wp_get_theme('Wh0-0_theme')->exists()) {
+    try {
+        switch_theme('Wh0-0_theme');
+        $classic = $request_preview($author, $binding, 200);
+        verify($classic['display_mode'] === 'theme' && str_contains($classic['display_notice'], '活动经典主题预览') &&
+            str_contains($classic['document'], '<header class="reading-heading"><h1 class="article-title">TESTONLY working title</h1>') &&
+            str_contains($classic['document'], '<figcaption class="wp-element-caption">TESTONLY approved caption</figcaption>') &&
+            !str_contains($classic['document'], 'TESTONLY native body') &&
+            $classic['preview']['claims']['html_hash'] === $built_in['preview']['claims']['html_hash'] &&
+            $classic['preview']['configuration'] === $built_in['preview']['configuration'] &&
+            $classic['write_authorized'] === false, 'classic_article_uses_original_review_scope: ' . $classic['display_notice']);
+        $alternate = wp_get_theme()->get_stylesheet_directory() . '/single-post.php';
+        verify(!file_exists($alternate) && file_put_contents($alternate, '<?php throw new RuntimeException("TESTONLY");') !== false,
+            'create_isolated_classic_alternative');
+        try {
+            $custom = $request_preview($author, $binding, 200);
+        } finally {
+            unlink($alternate);
+        }
+        verify($custom['display_mode'] === 'builtin' && str_contains($custom['display_notice'], '未经核对') &&
+            $custom['document'] === $built_in['document'], 'classic_custom_template_uses_builtin');
+    } finally {
+        switch_theme('twentytwentyfive');
+    }
+    verify($public() === $public_before && $state() === $before, 'classic_public_and_reviewed_work_unchanged');
+    echo "TESTONLY classic projection and fallback passed\n";
+}
 echo wp_json_encode(['TESTONLY' => true, 'status' => 'passed', 'wordpress' => $GLOBALS['wp_version'], 'php' => PHP_VERSION,
     'theme' => $theme->get('Name'), 'theme_version' => $theme->get('Version'), 'post' => $post_id,
     'revision' => $binding['revision'], 'content_digest' => $binding['content_digest'],
