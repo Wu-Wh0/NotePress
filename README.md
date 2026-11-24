@@ -2,15 +2,19 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Write in Obsidian, preview locally, and publish to your WordPress blog without leaving your vault.
+Write in Obsidian, preview the local note and the saved WordPress work draft, and publish to the original article after confirmation.
 
-The published **0.2.0** release is a desktop Obsidian plugin that uses WordPress's native HTTPS REST API. Your explicit publish click authorizes the selected article and its referenced local images. Editing and previewing never upload content. This release does not require a custom WordPress plugin, an external runtime, or a second browser approval step.
+**Stable paired release 0.3.5** uses one Obsidian desktop plugin and one WordPress plugin. Import and link a Markdown work draft, paste screenshots in Obsidian, then review and hand back your changes. Both plugins can preview the saved draft before you confirm publication.
 
-> Use [published releases](https://github.com/Wu-Wh0/NotePress/releases) for installable packages. The repository is currently private; source and release downloads require an authorized GitHub account. NotePress 0.2.0 uses the new `notepress` ID. If you have version 0.1.0 (`wordpress-publisher`), read the migration section before installing it.
+- [Obsidian ZIP](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/notepress.zip)
+- [WordPress ZIP](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/notepress-wordpress.zip)
+- [SHA-256 checksums](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/SHA256SUMS.txt) and [release notes](https://github.com/Wu-Wh0/NotePress/releases/tag/0.3.5)
 
-See [Paired plugins](#paired-plugins) for the two packages and the shared Markdown workflow. The one-way publishing and migration instructions below apply to 0.2.0.
+Follow [Install both plugins](#install-both-plugins) and [Write and publish](#write-and-publish). GitHub may require sign-in to download release assets.
 
-[Paired plugins](#paired-plugins) · [0.2.0 installation](#installation) · [First publish](#first-publish) · [Upgrading from 0.1.0](#upgrading-from-010) · [Supported content](#supported-content)
+## Legacy one-way publishing and migration
+
+Version 0.2.0 used the Obsidian desktop plugin and WordPress's native HTTPS REST API for one-way publishing. Its setup and publication steps below apply to that version. To move an existing installation forward, see [Upgrading from 0.1.0](#upgrading-from-010) or the 0.2.0 upgrade notes under [Install both plugins](#install-both-plugins).
 
 ## What it does
 
