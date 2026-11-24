@@ -242,7 +242,8 @@ test('confirmed image import reads only referenced article attachments and prese
   assert.equal(binding.notePath, notePath);
   assert.deepEqual(fs.readFileSync(path.join(root, target)), image);
   const written = fs.readFileSync(path.join(root, notePath), 'utf8');
-  assert.equal(written, body.replace('notepress-media:5 "title"', `${target} "title"`).replace('![second][pic]', `![second](${target})`));
+  assert.equal(written, body.replace('notepress-media:5 "title"', `./${target} "title"`)
+    .replace('![second][pic]', `![second](./${target})`));
   assert.deepEqual(unavailableImages, [6, 7, 8, 9, 12].map(id => `notepress-media:${id}`));
   assert.equal(matched.pending, false);
   assert.deepEqual(fixture.requests.filter(req => req.route === null).map(req => req.url),

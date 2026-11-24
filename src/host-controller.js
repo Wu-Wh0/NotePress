@@ -71,6 +71,7 @@ function normalizeVaultRef(reference, notePath, resolvedPath, attachmentFolder) 
   const parts = reference.split('/').filter((part) => part && part !== '.');
   const noteParts = notePath.split('/');
   noteParts.pop();
+  if (reference.startsWith('./')) return resolvedPath === [...noteParts, ...parts].join('/');
   // Resolve basename-only links against the configured attachment destination,
   // not against an arbitrary first-match file elsewhere in the vault.
   if (parts.length < 2) {
@@ -234,14 +235,16 @@ function createHostController(deps = {}) {
   async function resolveImages(refs, note) {
     const images = [];
     const issues = [];
+    const imageIssues = [];
     const assetUrls = Object.create(null);
     const localPaths = new Set();
     let total = 0;
     let attachmentFolder = null;
+    let importedImages;
     if (typeof deps.getAttachmentFolderPath === 'function') {
       try { attachmentFolder = await deps.getAttachmentFolderPath(); } catch { /* Unknown setting stays fail-closed. */ }
     }
-    if (refs.length > maxImages) return { images, issues: ['too_many_images'], assetUrls, localPaths };
+    if (refs.length > maxImages) return { images, issues: ['too_many_images'], imageIssues, assetUrls, localPaths };
 
     for (const ref of refs) {
       const refPath = ref?.sourcePath;
@@ -257,8 +260,18 @@ function createHostController(deps = {}) {
       let file;
       try { file = await deps.resolveImage(refPath, note.path); } catch { file = null; }
       if (deps.isFile(file) && typeof file.path === 'string') localPaths.add(file.path);
-      if (!deps.isFile(file) || !normalizeVaultRef(refPath, note.path, file.path, attachmentFolder)) {
-        issues.push(deps.isFile(file) ? 'ambiguous_image' : 'missing_image');
+      let importedDigest;
+      if (deps.readOnly === true && /^notepress-[a-f0-9]{16}-/u.test(refPath) && !refPath.includes('/') &&
+          typeof deps.getImportedImageChecks === 'function') {
+        importedImages ??= await deps.getImportedImageChecks(note.path);
+        if (importedImages.has(refPath)) importedDigest = await importedImages.get(refPath)(file);
+      }
+      const accepted = deps.isFile(file) && (importedDigest === undefined ?
+        normalizeVaultRef(refPath, note.path, file.path, attachmentFolder) : Boolean(importedDigest));
+      if (!accepted) {
+        const code = deps.isFile(file) ? 'ambiguous_image' : 'missing_image';
+        issues.push(code);
+        imageIssues.push({ code, reference: refPath, candidate: deps.isFile(file) ? file.path : undefined });
         assetUrls[refPath] = PLACEHOLDER_IMAGE;
         continue;
       }
@@ -288,10 +301,17 @@ function createHostController(deps = {}) {
         assetUrls[refPath] = PLACEHOLDER_IMAGE;
         continue;
       }
-      images.push({ sourcePath: refPath, file, bytes: Buffer.from(bytes), mime, hash: sha256(bytes), stat: before });
+      const hash = sha256(bytes);
+      if (importedDigest && importedDigest !== hash) {
+        issues.push('ambiguous_image');
+        imageIssues.push({ code: 'ambiguous_image', reference: refPath, candidate: file.path });
+        assetUrls[refPath] = PLACEHOLDER_IMAGE;
+        continue;
+      }
+      images.push({ sourcePath: refPath, file, bytes: Buffer.from(bytes), mime, hash, stat: before });
       assetUrls[refPath] = PLACEHOLDER_IMAGE;
     }
-    return { images, issues: [...new Set(issues)], assetUrls, localPaths };
+    return { images, issues: [...new Set(issues)], imageIssues, assetUrls, localPaths };
   }
 
   async function receiptFor(snapshot) {
@@ -427,6 +447,7 @@ function createHostController(deps = {}) {
         status: snapshot.issueCodes.length ? 'warning' : 'ready',
         html: snapshot.html,
         issues: publicIssues([...snapshot.issueCodes, ...(snapshot.receipt?.manualRequired ? ['manual_check'] : [])]),
+        imageIssues: resolved.imageIssues,
         noteID,
         canPublish: deps.readOnly !== true && snapshot.issueCodes.length === 0 && snapshot.receipt?.needsCheck !== true,
         siteUrl: strictSiteLink(settings.siteUrl)?.value || '',

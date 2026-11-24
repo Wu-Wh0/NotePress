@@ -1155,10 +1155,13 @@ code/pre, because core still processes them there; encoded bracket literals and
 core `[[shortcode]]` escaping remain text. Actual WordPress block comments are
 unsupported, while encoded comment examples remain text. No total content filter,
 block renderer or shortcode is executed. Incomplete tokens and HTML5/DOM
-image/source/picture sequence or attribute mismatches are refused. An image
-without explicit srcset is refused when its metadata has sizes: core could add
-unaccounted responsive variants. No-size images and explicit accepted srcsets
-avoid this unresolved transformation. Featured media records its canonical
+image/source/picture sequence or attribute mismatches are refused. When any
+stored `img` tag contains a core-recognized `wp-image-N` marker, images without
+explicit srcset are refused if their attachment metadata lists size variants.
+This conservative check accounts for responsive variants core could add.
+Without such a marker, a canonical source URL can be snapshotted even when
+the attachment has size variants. Explicit srcsets still require each
+candidate to pass media validation. Featured media records its canonical
 source plus any explicitly referenced variants, not arbitrary theme-chosen
 thumbnail output.
 

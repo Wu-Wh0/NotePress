@@ -78,8 +78,8 @@ function imageOccurrences(body, markdown = parser) {
   return images;
 }
 
-function rewriteImages(body, images, mappings) {
-  const targets = new Map(mappings.map(({ id, target }) => [id, target]));
+function rewriteImages(body, images, mappings, legacy = false) {
+  const targets = new Map(mappings.map(({ id, target }) => [id, legacy ? target : `./${target}`]));
   let result = body;
   for (const { id, span } of [...images].reverse()) {
     if (!span || !targets.has(id)) continue;
@@ -157,12 +157,12 @@ async function prepareImages(body, draft, { siteUrl, checkMedia, ...requestOptio
   return { images, files: [...files.values()], unavailable };
 }
 
-function localizedRemoteBody(draft, mappings) {
+function localizedRemoteBody(draft, mappings, legacy = false) {
   if (!mappings?.length) return draft.body;
   const manifest = new Map((draft.media ?? []).map(image => [image.id, image]));
   const current = mappings.filter(({ id, target }) => manifest.has(id) &&
     imageTarget(draft, manifest.get(id)) === target);
-  return rewriteImages(draft.body, imageOccurrences(draft.body), current);
+  return rewriteImages(draft.body, imageOccurrences(draft.body), current, legacy);
 }
 
 function hasObsidianSyntax(body) {
@@ -187,14 +187,15 @@ async function planHandbackImages(body, draft, binding, notes) {
     if (!wiki && id && manifest.has(id)) { attached.add(id); continue; }
     if (/^(?:https?:)?\/\//iu.test(reference)) { issue('remote'); continue; }
     if (!span) { issue('unsupported'); continue; }
-    if (id || (!wiki && imported.has(reference))) {
-      const mapped = imported.get(reference);
+    const importedName = reference.startsWith('./') ? reference.slice(2) : reference;
+    if (id || (!wiki && imported.has(importedName))) {
+      const mapped = imported.get(importedName);
       const source = manifest.get(mapped);
-      if (!verifiedImports.has(reference)) {
-        verifiedImports.set(reference, Boolean(source && imageTarget(draft, source) === reference &&
-          await notes.verifyImage(binding.notePath, reference, source.sha256)));
+      if (!verifiedImports.has(importedName)) {
+        verifiedImports.set(importedName, Boolean(source && imageTarget(draft, source) === importedName &&
+          await notes.verifyImage(binding.notePath, importedName, source.sha256)));
       }
-      if (!verifiedImports.get(reference)) { issue('missing'); continue; }
+      if (!verifiedImports.get(importedName)) { issue('missing'); continue; }
       attached.add(mapped);
       replacements.push({ ...image, attachment: mapped });
       continue;

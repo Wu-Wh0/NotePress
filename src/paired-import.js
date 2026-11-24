@@ -9,6 +9,7 @@ const { localizedRemoteBody } = require('./paired-import-media');
 const SITE = /^np-home-sha256:[a-f0-9]{64}$/u;
 const CONTENT = /^np-content-v2:sha256:[a-f0-9]{64}$/u;
 const HASH = /^[a-f0-9]{64}$/u;
+const IMPORTED_IMAGE = /^notepress-([a-f0-9]{16})-([0-9]+)-([0-9]+)-([a-f0-9]{64})\.(?:png|jpg|gif|webp|avif)$/u;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 
@@ -69,8 +70,16 @@ function comparison(binding, draft, body) {
   return {
     localChanged: baseline.localBody !== local,
     remoteChanged,
-    pending: local !== digest(localizedRemoteBody(draft, binding.media)),
+    pending: local !== digest(localizedRemoteBody(draft, binding.media)) &&
+      local !== digest(localizedRemoteBody(draft, binding.media, true)),
   };
+}
+
+function importedImageDigest(binding, reference) {
+  const match = IMPORTED_IMAGE.exec(reference);
+  if (!match || match[1] !== binding.site.slice(-16) || match[2] !== String(binding.post) ||
+      !binding.media?.some(item => item.target === reference && match[3] === String(item.id))) return null;
+  return match[4];
 }
 
 function createAssociationStore(directory, locks) {
@@ -94,7 +103,7 @@ function createAssociationStore(directory, locks) {
       (entry.media === undefined || (Array.isArray(entry.media) && entry.media.length <= 32 &&
         new Set(entry.media.map(item => item?.id)).size === entry.media.length &&
         entry.media.every(item => positive(item?.id) && typeof item.target === 'string' &&
-          /^notepress-[a-f0-9]{16}-[0-9]+-[0-9]+-[a-f0-9]{64}\.(?:png|jpg|gif|webp|avif)$/u.test(item.target))))) ||
+          IMPORTED_IMAGE.test(item.target))))) ||
       new Set(data.entries.map(entry => entry.notePath)).size !== data.entries.length ||
       new Set(data.entries.map(entry => `${entry.site}:${entry.post}`)).size !== data.entries.length) {
       refuse('IMPORT_STORAGE');
@@ -144,4 +153,4 @@ function createAssociationStore(directory, locks) {
 }
 
 module.exports = { validPath, newNotePath, splitNote, replaceBody, bindingFor, comparison, digest,
-  createAssociationStore, refuse };
+  createAssociationStore, importedImageDigest, refuse };

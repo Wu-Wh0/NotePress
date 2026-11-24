@@ -1288,7 +1288,7 @@ test('plugin metadata, npm lock and Obsidian version compatibility stay synchron
   const versions = JSON.parse(fs.readFileSync(path.join(root, 'versions.json'), 'utf8'));
 
   assert.equal(packageJson.name, 'obsidian-notepress');
-  assert.equal(packageJson.version, '0.3.4');
+  assert.equal(packageJson.version, '0.3.5');
   assert.equal(packageLock.name, packageJson.name);
   assert.equal(packageLock.packages[''].name, packageJson.name);
   assert.equal(manifest.id, 'notepress');
@@ -1297,7 +1297,8 @@ test('plugin metadata, npm lock and Obsidian version compatibility stay synchron
   assert.equal(manifest.minAppVersion, '1.11.4');
   assert.equal(manifest.isDesktopOnly, true);
   assert.deepEqual(versions, { '0.2.0': '1.11.4', '0.3.0': '1.11.4', '0.3.1': '1.11.4', '0.3.2': '1.11.4', '0.3.3': '1.11.4',
-    '0.3.4': manifest.minAppVersion });
+    '0.3.4': manifest.minAppVersion,
+    '0.3.5': manifest.minAppVersion });
   assert.equal(DEFAULT_OUTPUT, path.join(root, 'dist', 'notepress'));
   assert.equal(path.basename(`${DEFAULT_OUTPUT}.zip`), 'notepress.zip');
   assert.deepEqual(packageLock.packages[''].dependencies, packageJson.dependencies);

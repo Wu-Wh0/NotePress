@@ -2,6 +2,10 @@
   const element = (id) => document.getElementById(`notepress-${id}`);
   const status = element('preview-status');
   const frame = element('preview-frame');
+  const previewTheme = element('preview-theme');
+  const previewOpen = element('preview-open');
+  const reader = element('preview-reader');
+  const readerFrame = element('reader-frame');
   const fields = ['title', 'excerpt', 'markdown'].map((name) => element(`author-${name}`));
   if (!status) return;
   const binding = { site: notePressPreview.site, actor: notePressPreview.actor, post: notePressPreview.post };
@@ -50,6 +54,7 @@
       if (!response.ok) {
         const failure = new Error('服务器未确认操作，请检查变化或核查原操作。');
         failure.code = result?.code;
+        failure.status = response.status;
         throw failure;
       }
       return result;
@@ -317,6 +322,7 @@
       (observed.comparison === 'changed' ? '确认对账并保存' : '保存工作稿') : '明确接入并保存';
     element('author-release').disabled = !!blocked || observed.authority.state !== 'active';
     element('preview-check').disabled = busy || !observed || needsCheck || !!pending || !saved();
+    previewTheme.disabled = busy;
     element('author-publish').disabled = !!blocked || !qualification || !saved();
     element('author-recover').disabled = busy;
     element('author-retry').disabled = busy || !pending || !original || !missing ||
@@ -335,6 +341,9 @@
     qualification = null;
     frame.hidden = true;
     frame.removeAttribute('srcdoc');
+    if (reader.open) reader.close();
+    readerFrame.removeAttribute('srcdoc');
+    previewOpen.hidden = true;
   };
   const invalidate = () => {
     generation++;
@@ -384,7 +393,7 @@
     checkpoint = version(value);
     element('editor').disabled = false;
   };
-  const run = async (action) => {
+  const run = async (action, failureMessage) => {
     if (busy) return;
     busy = true;
     controls();
@@ -393,7 +402,7 @@
         '图片原操作尚未完成核查；请确认仍有文章编辑与上传权限，再核查或明确结束。' :
         pending ? '原操作尚未确认；保留记录，请核查结果，不要另行保存或发布。' :
         (failure instanceof Error && /[\u3400-\u9fff]/.test(failure.message) ?
-          failure.message : '无法核实内容、权限或服务器状态，请重新检查。');
+          failure.message : failureMessage ?? '无法核实内容、权限或服务器状态，请重新检查。');
     } finally {
       busy = false;
       controls();
@@ -713,16 +722,36 @@
   })));
   element('preview-check').addEventListener('click', () => run(async () => {
     if (!observed || needsCheck || pending || !saved()) refuse('请先保存当前输入，再检查预览。');
+    const wantsTheme = previewTheme.checked;
+    const requestedMode = wantsTheme ? '活动主题预览' : '内置预览';
     const before = version(observed);
     invalidate();
     const current = generation;
-    const fresh = await state();
-    if (current !== generation || version(fresh) !== before || !saved()) refuse('内容或版本已变化，请重新检查。');
+    status.textContent = `正在读取 WordPress 工作稿，准备${requestedMode}…`;
+    const fresh = await state().catch(() => null);
+    if (current !== generation) return;
+    if (!fresh) refuse('未能核实工作稿状态，请重新检查并预览。');
+    if (version(fresh) !== before || !saved()) refuse('内容或版本已变化，请重新检查。');
     const request = { schema: 'np-preview-request-v1', ...binding, writer_epoch: fresh.authority.writer_epoch,
       revision: fresh.work.revision, work_operation: fresh.work.operation_id,
       base: fresh.current.fingerprint, content_digest: fresh.work.content_digest };
-    const displayHeaders = element('preview-theme')?.checked ? { 'X-NotePress-Preview': 'theme' } : {};
-    const result = await send(`${path}/preview`, request, 'POST', displayHeaders);
+    const displayHeaders = wantsTheme ? { 'X-NotePress-Preview': 'theme' } : {};
+    let result;
+    try {
+      result = await send(`${path}/preview`, request, 'POST', displayHeaders);
+    } catch (failure) {
+      if (current !== generation) return;
+      if (failure.code === 'notepress_render_timeout') {
+        refuse('工作稿预览渲染超时。请再次点击检查并预览。');
+      }
+      if (failure.code === 'notepress_snapshot_media_missing_or_outside') {
+        refuse('工作稿预览暂时无法读取引用图片。请确认附件可用，再点击检查并预览。');
+      }
+      if (failure.status === 422) {
+        refuse('工作稿无法通过预览校验。请检查正文、图片引用或公式，再点击检查并预览。');
+      }
+      refuse('未能加载工作稿预览。请重新检查并预览。');
+    }
     if (current !== generation) return;
     const claims = result.preview?.claims;
     if (result.schema !== 'np-http-preview-v1' || result.document_version !== 'np-preview-document-v1' ||
@@ -737,14 +766,27 @@
     element('preview-excerpt').textContent = fresh.work.content.excerpt;
     frame.srcdoc = result.document;
     frame.hidden = false;
-    const notice = typeof result.display_notice === 'string' ? `${result.display_notice} ` : '';
-    status.textContent = `${notice}已核对当前工作稿；明确点击发布才会改变公开文章。`;
+    const notice = typeof result.display_notice === 'string' ? result.display_notice : '内置预览';
+    status.textContent = `WordPress 工作稿 #${binding.post} · r${fresh.work.revision} · 当前显示：${notice}`;
+    previewOpen.hidden = false;
     expiry = setTimeout(() => {
       if (current !== generation) return;
       invalidate();
       status.textContent = '预览已过期，请重新检查并预览。';
     }, Math.min(claims.expires_at * 1000 - Date.now(), 300000));
-  }));
+  }, '未能加载工作稿预览。请重新检查并预览。'));
+  previewOpen.addEventListener('click', () => {
+    if (!qualification || reader.open) return;
+    element('reader-heading').textContent = status.textContent;
+    readerFrame.srcdoc = qualification.document;
+    reader.showModal();
+  });
+  reader.addEventListener('close', () => {
+    if (reader.open) return;
+    readerFrame.removeAttribute('srcdoc');
+    if (qualification && previewOpen.getClientRects().length) previewOpen.focus();
+    else element('work-preview-heading').focus();
+  });
   window.addEventListener('storage', (event) => {
     if (event.key !== slot) return;
     needsCheck = true;
