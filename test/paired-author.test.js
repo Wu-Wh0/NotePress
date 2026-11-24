@@ -10,7 +10,7 @@ const { bindingFor, createAssociationStore, digest } = require('../src/paired-im
 const { createPairedJournal } = require('../src/paired-journal');
 const { pairedRequestHash } = require('../src/paired-client');
 
-async function fixture(t) {
+async function fixture(t, { legacyImages = false } = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'np-author-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const locks = { request: (_name, _options, action) => action({}) };
@@ -34,13 +34,14 @@ async function fixture(t) {
       terms, media: [{ id: 5, source }],
     } };
   const prefix = '---\ncategory: local-only\n---\n';
-  const state = { work, text: prefix + work.content.markdown.replace('notepress-media:5', asset),
+  const state = { work, text: prefix + work.content.markdown.replace('notepress-media:5', legacyImages ? asset : `./${asset}`),
     mediaOK: true, unavailableResults: false, publicSource: null, requests: [], results: new Map() };
   const association = createAssociationStore(path.join(root, 'association'), locks);
   const draft = { site, actor, post, title: work.content.title, body: work.content.markdown,
     revision: 1, epoch: 1, digest: contentDigest, media: [{ id: 5, ...source }] };
-  await association.withLock((_, stage) => stage(bindingFor(draft, file.path, state.text.slice(prefix.length),
-    [{ id: 5, target: asset }]))());
+  const binding = bindingFor(draft, file.path, state.text.slice(prefix.length), [{ id: 5, target: asset }]);
+  if (legacyImages) binding.remoteBody = binding.localBody;
+  await association.withLock((_, stage) => stage(binding)());
   const identity = { site: { id: site }, ownerID: actor, capabilities: { upload_files: true } };
   const attachments = new Map();
   const writer = {
@@ -135,11 +136,18 @@ async function fixture(t) {
     return result;
   }
   const journal = createPairedJournal({ directory: path.join(root, 'journal'), site, actor, locks, client: writer });
-  const restart = async () => {
+  const restart = async (loadBinding = true) => {
     const runtime = createPairedArticleRuntime({ ownerWindow: owner, isOwnerCurrent: () => true,
       getSettings: () => ({ username: 'fixture', siteUrl: 'https://fixture.invalid', secretRef: 'fixture',
         ...state.previewSettings }),
       getSecret: () => 'fixture', getSelectionContext: () => ({ file }), createWriter: () => writer,
+      createClient: () => ({
+        probe: async () => identity,
+        listPosts: async () => ({ page: 1, totalPages: 1, total: 1,
+          items: [{ id: post, title: work.content.title, status: 'draft' }] }),
+        checkPostChanges: async () => {},
+        getWork: async () => ({ post, draft: { ...draft, site: identity.site.id, actor: identity.ownerID } }),
+      }),
       notes: {
         read: async () => ({ text: state.text, file }),
         verifyImage: async (notePath, name, hash) => state.mediaOK && notePath === file.path &&
@@ -154,13 +162,55 @@ async function fixture(t) {
           state.text = output;
         },
       }, getStore: () => association, getAuthorJournal: () => journal });
-    assert.equal((await runtime.loadBinding()).status, 'linked');
+    if (loadBinding) assert.equal((await runtime.loadBinding()).status, 'linked');
     return runtime;
   };
-  return { state, restart, journal, prefix, asset, terms, post, identity, association };
+  return { state, restart, journal, prefix, asset, terms, post, identity, association, file };
 }
 
 const act = (runtime, action) => runtime.authorAction(action, runtime.snapshot().author);
+
+test('list selection enters the same linked author flow and never offers a duplicate import', async t => {
+  const { restart, state, identity, file, journal } = await fixture(t);
+  const current = await restart();
+  assert.equal((await current.checkBinding()).status, 'aligned');
+  const list = await restart(false);
+  const selectDraft = async runtime => {
+    assert.equal((await runtime.listPage()).status, 'listed');
+    assert.equal(runtime.select(runtime.snapshot().items[0]), true);
+    assert.equal((await runtime.checkSelected()).status, 'checked');
+    return runtime.snapshot();
+  };
+  const selected = await selectDraft(list);
+  assert.deepEqual(selected.binding, current.snapshot().binding);
+  assert.deepEqual(selected.author, current.snapshot().author);
+  assert.equal(selected.importAvailable, false);
+  state.previewUnavailable = true;
+  await act(list, 'preview');
+  assert.equal(list.snapshot().author.previewFailed, true);
+  state.previewUnavailable = false;
+  assert.equal((await act(list, 'preview')).status, 'preview');
+  assert.equal((await journal.load()).slot, null);
+
+  file.path = 'another-note.md';
+  const elsewhere = await selectDraft(list);
+  assert.equal(elsewhere.importStatus, 'open-linked-note');
+  assert.equal(elsewhere.binding.notePath, 'author.md');
+  assert.equal(elsewhere.author, null);
+  assert.equal(elsewhere.importAvailable, false);
+
+  identity.ownerID++;
+  const mismatched = await selectDraft(await restart(false));
+  assert.equal(mismatched.importStatus, 'identity-changed');
+  assert.equal(mismatched.author, null);
+  assert.equal(mismatched.importAvailable, false);
+
+  identity.site.id = `np-home-sha256:${'b'.repeat(64)}`;
+  const otherSite = await selectDraft(await restart(false));
+  assert.equal(otherSite.binding, null);
+  assert.equal(otherSite.author, null);
+  assert.equal(otherSite.importAvailable, true);
+});
 
 test('theme preview refreshes the saved revision with pending local edits and falls back without writing', async t => {
   const { state, restart, journal, post } = await fixture(t);
@@ -394,13 +444,13 @@ test('a newer remote revision arriving after handback verification cannot replac
 });
 
 test('localized image representation does not turn a remote-only edit into conflict, and adopting advances comparison', async t => {
-  const { state, restart, prefix, asset } = await fixture(t);
+  const { state, restart, prefix, asset } = await fixture(t, { legacyImages: true });
   state.work = { ...state.work, revision: 2, operation_id: 'remote-edit',
     content: { ...state.work.content, markdown: 'Remote edit\n\n![WP](notepress-media:5)\n' } };
   const runtime = await restart();
   assert.equal((await runtime.checkBinding()).status, 'remote');
   assert.equal((await act(runtime, 'adopt')).status, 'adopted');
-  assert.equal(state.text, `${prefix}Remote edit\n\n![WP](${asset})\n`);
+  assert.equal(state.text, `${prefix}Remote edit\n\n![WP](./${asset})\n`);
   state.text = state.text.replace('Remote edit', 'Local second edit');
   assert.equal((await runtime.checkBinding()).status, 'local');
   state.work = { ...state.work, revision: 3, operation_id: 'remote-second-edit' };

@@ -459,7 +459,7 @@ function classic_theme_document($body, $content, $post_id, $theme) {
     $css = file_get_contents(__DIR__ . '/classic-preview.css', false, null, 0, 8193);
     $html = '<main class="np-classic"><article><header class="reading-heading"><h1 class="article-title">' .
         esc_html($content->title) . '</h1></header><div class="article-body">' .
-        theme_figures($body, $content) . '</div></article></main>';
+        $body . '</div></article></main>';
     if (!is_string($css) || $css === '' || strlen($css) > 8192 || !theme_css_allowed($css) || strlen($html) > 1700000) {
         throw new ThemePreviewUnavailable('经典主题样式或预览尺寸超出支持范围。');
     }
@@ -581,7 +581,7 @@ function document($preview, $theme_content = null, &$display_notice = null, &$di
         "frame-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
     return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="' .
         esc_attr($policy) . '"><meta name="referrer" content="no-referrer"><title>NotePress 预览</title>' .
-        ($css === '' ? '' : '<style>' . $css . '</style>') . '</head><body>' . $body . '</body></html>';
+        ($css === '' ? '' : '<style>' . $css . '</style>') . '</head><body tabindex="0">' . $body . '</body></html>';
 }
 
 function preview($request) {
@@ -647,7 +647,18 @@ function page() {
     }
     echo '<div class="wrap notepress-author" id="notepress-preview"><h1>NotePress 写作</h1><h2 id="notepress-preview-title">' .
         esc_html($post->post_title) . '</h2><p id="notepress-preview-excerpt"></p>' .
-        '<p>编辑不会改变公开文章。保存工作稿后，检查并预览，再明确发布到原文章。</p>' .
+        '<p>编辑不会改变公开文章。保存工作稿后即可预览。</p>' .
+        '<section id="notepress-work-preview" aria-labelledby="notepress-work-preview-heading">' .
+        '<h2 id="notepress-work-preview-heading" tabindex="-1">WordPress 工作稿预览</h2>' .
+        '<p class="notepress-author-actions"><button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button> ' .
+        '<label class="notepress-preview-mode"><input type="checkbox" id="notepress-preview-theme"> 下次预览使用活动主题（取消勾选使用内置预览）</label></p>' .
+        '<p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
+        '<iframe id="notepress-preview-frame" title="WordPress 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe>' .
+        '<button type="button" class="button" id="notepress-preview-open" aria-haspopup="dialog" hidden>阅读工作稿预览</button>' .
+        '<dialog id="notepress-preview-reader" aria-labelledby="notepress-reader-heading">' .
+        '<header><h3 id="notepress-reader-heading"></h3>' .
+        '<form method="dialog"><button type="submit" class="button" autofocus>返回编辑</button></form></header>' .
+        '<iframe id="notepress-reader-frame" title="WordPress 工作稿预览" sandbox="" tabindex="0"></iframe></dialog></section>' .
         '<fieldset id="notepress-editor" disabled><p><label for="notepress-author-title">标题</label>' .
         '<input id="notepress-author-title" class="large-text" type="text"></p>' .
         '<p><label for="notepress-author-excerpt">摘要</label>' .
@@ -665,7 +676,8 @@ function page() {
         '<button type="button" class="button" id="notepress-author-abandon" disabled>结束这次上传</button></div>' .
         '<h2>工作稿</h2><p class="notepress-author-actions"><button type="button" class="button" id="notepress-author-check">检查变化</button> ' .
         '<button type="button" class="button" id="notepress-author-load" disabled>使用服务器工作稿</button> ' .
-        '<button type="button" class="button button-primary" id="notepress-author-save" disabled>保存工作稿</button></p>' .
+        '<button type="button" class="button button-primary" id="notepress-author-save" disabled>保存工作稿</button> ' .
+        '<a href="#notepress-work-preview-heading">前往工作稿预览</a></p>' .
         '<details id="notepress-comparison"><summary>查看输入、服务器工作稿与公开稿</summary>' .
         '<h3>当前输入</h3><pre id="notepress-comparison-local" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
         '<h3>服务器工作稿</h3><pre id="notepress-comparison-work" style="white-space:pre-wrap;max-height:24em;overflow:auto"></pre>' .
@@ -681,10 +693,7 @@ function page() {
         '<button type="button" class="button" id="notepress-author-retry" disabled>重试原操作</button></p></details>' .
         '<details><summary>解除管理</summary><p>保留服务器工作稿和历史，恢复原生编辑。未保存输入仍只在此页面。</p>' .
         '<button type="button" class="button" id="notepress-author-release" disabled>解除当前管理</button></details>' .
-        '<h2>预览与发布</h2><p role="status" aria-live="polite" id="notepress-preview-status">正在读取选中的文章…</p>' .
-        '<p><button type="button" class="button" id="notepress-preview-check" disabled>检查并预览</button> ' .
-        '<label><input type="checkbox" id="notepress-preview-theme"> 使用活动主题预览</label></p>' .
-        '<iframe id="notepress-preview-frame" title="Markdown 工作稿预览" sandbox="" width="100%" height="640" hidden></iframe>' .
+        '<h2>发布</h2><p>核对工作稿预览后，明确发布到原文章。</p>' .
         '<p class="notepress-author-actions"><button type="button" class="button button-primary" id="notepress-author-publish" disabled>发布到原文章</button> ' .
         '<a id="notepress-public-link" hidden>查看已核实的公开文章</a></p></div>';
 }

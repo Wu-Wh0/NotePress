@@ -68,7 +68,8 @@ function createPairedArticleRuntime({
 
   function snapshot() {
     return Object.freeze({ ...state, busy: active !== null, items: Object.freeze([...items]), selected,
-      importAvailable: Boolean(draft && notes && !matched), plan, importStatus, binding, matched,
+      importAvailable: Boolean(draft && notes && !matched && (!binding || binding.post !== draft.post ||
+        binding.site !== draft.site)), plan, importStatus, binding, matched,
       retryPath: recovery?.record.notePath, unavailableImages: Object.freeze([...unavailableImages]), author });
   }
 
@@ -117,11 +118,11 @@ function createPairedArticleRuntime({
       clearImport();
       state = { ...state, status: 'loading', result: null };
     }
+    if (action === 'list' || action === 'check') binding = null;
     if (action === 'list') {
       items = [];
       selected = null;
       listContext = null;
-      binding = null;
     }
     const report = status => { importStatus = status; return { status }; };
     const store = async () => {
@@ -142,6 +143,41 @@ function createPairedArticleRuntime({
       plan = Object.freeze({ kind, target, notePath, localNote: localNote && Object.freeze(localNote),
         localBody: localNote ? splitNote(localNote.text).body : null, draft: Object.freeze(nextDraft) });
       return report(changed ? 'changed' : 'ready');
+    }
+
+    async function inspectAuthor(options, readAction, argument) {
+      const writer = createWriter(options);
+      const probed = await writer.probe();
+      requireCurrent();
+      if (probed.site.id !== binding.site || probed.ownerID !== binding.actor) {
+        author = { status: 'identity-changed' };
+        return { status: author.status };
+      }
+      const journal = await getAuthorJournal(binding, writer);
+      requireCurrent();
+      if (!journal) throw importError('IMPORT_STORAGE');
+      const association = await store();
+      const dependencies = { client: writer, notes, association, journal, requireCurrent,
+        origin: new URL(settings.siteUrl).origin, uploadAllowed: probed.capabilities?.upload_files === true };
+      const outcome = await runAuthorAction({ ...dependencies, action: readAction, previous: author, binding,
+        previewMode: argument });
+      requireCurrent();
+      author = outcome.state;
+      binding = Object.freeze(outcome.binding);
+      if (readAction === 'author-save' && author.status === 'saved') {
+        const saved = author;
+        try {
+          const next = await runAuthorAction({ ...dependencies, action: 'author-preview', previous: saved, binding,
+            previewMode: argument });
+          requireCurrent();
+          author = next.state.status === 'preview' ? { ...next.state, handbackVerified: true } :
+            { ...saved, previewFailed: true };
+        } catch {
+          requireCurrent();
+          author = { ...saved, previewFailed: true };
+        }
+      }
+      return { status: author.status };
     }
 
     try {
@@ -172,40 +208,7 @@ function createPairedArticleRuntime({
       }
       const options = { siteUrl: settings.siteUrl, username: settings.username, secret,
         signal: operation.controller.signal, ...(trust ? { trustedCa: trust.certificate } : {}) };
-      if (authorAction) {
-        const writer = createWriter(options);
-        const probed = await writer.probe();
-        requireCurrent();
-        if (probed.site.id !== binding.site || probed.ownerID !== binding.actor) {
-          author = { status: 'identity-changed' };
-          return { status: author.status };
-        }
-        const journal = await getAuthorJournal(binding, writer);
-        requireCurrent();
-        if (!journal) throw importError('IMPORT_STORAGE');
-        const association = await store();
-        const dependencies = { client: writer, notes, association, journal, requireCurrent,
-          origin: new URL(settings.siteUrl).origin, uploadAllowed: probed.capabilities?.upload_files === true };
-        const outcome = await runAuthorAction({ ...dependencies, action, previous: author, binding,
-          previewMode: argument });
-        requireCurrent();
-        author = outcome.state;
-        binding = Object.freeze(outcome.binding);
-        if (action === 'author-save' && author.status === 'saved') {
-          const saved = author;
-          try {
-            const next = await runAuthorAction({ ...dependencies, action: 'author-preview', previous: saved, binding,
-              previewMode: argument });
-            requireCurrent();
-            author = next.state.status === 'preview' ? { ...next.state, handbackVerified: true } :
-              { ...saved, previewFailed: true };
-          } catch {
-            requireCurrent();
-            author = { ...saved, previewFailed: true };
-          }
-        }
-        return { status: author.status };
-      }
+      if (authorAction) return await inspectAuthor(options, action, argument);
       const client = createClient(options);
       const probed = await client.probe();
       requireCurrent();
@@ -218,6 +221,8 @@ function createPairedArticleRuntime({
         throw error;
       }
       identity = { site: { id: probed.site.id }, ownerID: probed.ownerID };
+      if (action === 'check' && argument && (argument.site !== identity.site.id || argument.actor !== identity.ownerID ||
+          argument.post !== post)) return refuse('identity-changed');
       if (action === 'list') {
         const listed = await client.listPosts({ page: argument, perPage: 20 });
         requireCurrent();
@@ -225,6 +230,30 @@ function createPairedArticleRuntime({
         listContext = { key, context: originContext };
         state = { status: 'listed', page: listed.page, totalPages: listed.totalPages, total: listed.total, result: null };
       } else {
+        if (action === 'check' && notes && getStore) {
+          const entries = await (await store()).list();
+          requireCurrent();
+          const linked = entries.find(entry => entry.site === probed.site.id && entry.post === post);
+          if (argument && (linked?.notePath !== argument.notePath || linked.actor !== argument.actor)) {
+            return refuse('identity-changed');
+          }
+          if (linked) {
+            state = { ...state, status: 'checked' };
+            if (linked.actor !== probed.ownerID) {
+              report('identity-changed');
+              return { status: 'checked' };
+            }
+            binding = Object.freeze(linked);
+            if (originContext.path !== binding.notePath) {
+              report('open-linked-note');
+              return { status: 'checked' };
+            }
+            if (getAuthorJournal) {
+              await inspectAuthor(options, 'author-check');
+              return { status: 'checked' };
+            }
+          }
+        }
         await client.checkPostChanges(post);
         requireCurrent();
         const result = await client.getWork(post, { forImport: Boolean(notes) });
@@ -368,7 +397,7 @@ function createPairedArticleRuntime({
         error?.code === 'PAIRED_IDENTITY_MISMATCH' ? 'identity-changed' :
         error?.code === 'MISSING_CAPABILITY' || error?.status === 401 || error?.status === 403 ? 'permission-denied' :
         error?.status === 404 ? 'not-found' : error?.code === 'INVALID_RESPONSE' ? 'invalid-response' : 'failed';
-      if (authorAction) {
+      if (authorAction || (action === 'check' && binding && getAuthorJournal)) {
         author = { status: error?.code === 'PAIRED_JOURNAL_BUSY' || error?.code === 'IMPORT_BUSY' ? 'busy' :
           error?.code === 'IMPORT_STORAGE' ? 'storage-unavailable' :
           error?.status === 409 || error?.code === 'IMPORT_CHANGED' ? 'changed' :
@@ -376,7 +405,7 @@ function createPairedArticleRuntime({
               error?.status === 422 ? 'unsupported-body' : status };
         return { status: author.status };
       }
-      if (importing) return report(importErrors[error?.code] ??
+      if (importing || (action === 'check' && error?.code === 'IMPORT_STORAGE')) return report(importErrors[error?.code] ??
         (action === 'load-binding' ? 'storage-unavailable' : status));
       state = { ...state, status, result: null };
       return { status };
@@ -404,7 +433,7 @@ function createPairedArticleRuntime({
       state = { ...state, result: null, status: 'selected' };
       return true;
     },
-    checkSelected: () => run('check'),
+    checkSelected: expectedBinding => run('check', expectedBinding),
     loadBinding: () => run('load-binding'),
     checkBinding: () => run(getAuthorJournal ? 'author-check' : 'check-binding'),
     authorAction(kind, reviewed, previewMode = 'builtin') {

@@ -255,6 +255,14 @@ foreach (['<img src="', str_repeat('<div>', 512) . $html . str_repeat('</div>', 
 }
 $wpdb->update($wpdb->posts, ['post_content' => '<img class="wp-image-' . $attachment . '" src="' . $source_url . '">'], ['ID' => $post_id]);
 rejected(read($site, $post_id), 'snapshot_dynamic_srcset_unavailable');
+$canonical_image = '<img src="' . $source_url . '" alt="TESTONLY">';
+$wpdb->update($wpdb->posts, ['post_content' => $canonical_image . $canonical_image], ['ID' => $post_id]);
+$canonical_only = read($site, $post_id);
+check(!is_wp_error($canonical_only) && count($canonical_only['snapshot']->media) === 1 &&
+    $canonical_only['snapshot']->media[0]->id === $attachment &&
+    !str_contains(wp_filter_content_tags($canonical_image), ' srcset='), 'canonical_images_with_sizes_do_not_activate_core_srcset');
+$wpdb->update($wpdb->posts, ['post_content' => '<img src="' . $source_url . '" alt="WP-IMAGE-' . $attachment . '">'], ['ID' => $post_id]);
+rejected(read($site, $post_id), 'snapshot_dynamic_srcset_unavailable');
 $checks['unsupported_resources_dynamic_content_and_implicit_srcset_rejected'] = true;
 $wpdb->update($wpdb->posts, ['post_content' => '<img src="https://example.invalid/never-fetch.png">'], ['ID' => $post_id]);
 rejected(read($site, $post_id), 'snapshot_external_or_dynamic_media');

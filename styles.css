@@ -273,3 +273,8 @@
   background: white;
   border: 1px solid var(--background-modifier-border);
 }
+
+.modal.notepress-article-modal:has(.notepress-author-preview) {
+  width: min(64rem, calc(100vw - 2rem));
+  max-width: calc(100vw - 2rem);
+}

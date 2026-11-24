@@ -9,7 +9,7 @@ const { createPairedHostRuntime } = require('./paired-host-runtime');
 const { createPairedJournal } = require('./paired-journal');
 const { createPairedArticleRuntime } = require('./paired-article-runtime');
 const { createPairedArticleView } = require('./paired-article-view');
-const { createAssociationStore } = require('./paired-import');
+const { createAssociationStore, importedImageDigest } = require('./paired-import');
 const { createImportNotes } = require('./paired-import-notes');
 const { readPreviewCss, safeCustomCss } = require('./preview-css');
 const { LANGUAGES, normalizeLocale, translate, issueMessage } = require('./i18n');
@@ -280,6 +280,17 @@ class BlogPreviewView extends ItemView {
     const issueText = Array.isArray(preview?.issues) ? preview.issues.map((item) => issueMessage(this.plugin.settings.uiLanguage, item.code)).filter(Boolean).join(' ') : '';
     const styleText = this.plugin.styleMessage ? this.plugin.text(this.plugin.styleMessage) : '';
     this.feedbackEl.setText([issueText, styleText].filter(Boolean).join(' '));
+    if (preview?.imageIssues?.length) {
+      const references = this.feedbackEl.createEl('ul');
+      for (const { reference, candidate } of preview.imageIssues) {
+        const item = references.createEl('li');
+        item.createEl('code', { text: reference });
+        if (candidate) {
+          item.createSpan({ text: ` · ${this.plugin.text('preview.imageCandidate')} ` });
+          item.createEl('code', { text: candidate });
+        }
+      }
+    }
     this.articleButton.setText(this.plugin.text('article.commandCurrent'));
     this.articleButton.disabled = this.busy;
     this.checkButton.disabled = true;
@@ -458,6 +469,36 @@ class NativeWordPressPlugin extends Plugin {
         return typeof config.attachmentFolderPath === 'string' ? config.attachmentFolderPath : '';
       },
       resolveImage: (reference, notePath) => this.app.metadataCache.getFirstLinkpathDest(reference, notePath),
+      getImportedImageChecks: async (notePath) => {
+        const checks = new Map();
+        try {
+          const directory = await this.getPairedDataDirectory('association');
+          if (!directory) return checks;
+          const entries = await createAssociationStore(directory, ownerWindow?.navigator?.locks).list();
+          const binding = entries.find(entry => entry.notePath === notePath);
+          if (!binding?.media?.length) return checks;
+          const vault = this.app.vault;
+          const root = vault.adapter.getBasePath();
+          for (const { target } of binding.media) {
+            checks.set(target, async (file) => {
+              try {
+                const digest = importedImageDigest(binding, target);
+                const expected = path.posix.join(path.posix.dirname(notePath), target);
+                if (!digest || !(file instanceof TFile) || file.path !== expected ||
+                    vault.getAbstractFileByPath(expected) !== file ||
+                    vault.getFiles().some(candidate => candidate !== file &&
+                      candidate.name.toLowerCase() === target.toLowerCase())) return null;
+                return (await inspectSafeEntry(path.join(root, expected), root))?.isFile() ? digest : null;
+              } catch {
+                return null;
+              }
+            });
+          }
+        } catch {
+          return new Map();
+        }
+        return checks;
+      },
       readBinary: (file) => this.app.vault.readBinary(file),
       getSecret: (reference) => this.app.secretStorage?.getSecret(reference) ?? null,
       extractImageReferences,
@@ -494,7 +535,8 @@ class NativeWordPressPlugin extends Plugin {
     this.addSettingTab(this.settingsTab);
     this.registerEvent(this.app.workspace.on('css-change', () => this.currentView?.renderFrame()));
     this.registerEvent(this.app.workspace.on('active-leaf-change', () => {
-      this.invalidatePairedRecovery();
+      this.articleModal?.activeContextChanged();
+      this.invalidatePairedRecovery(false);
       this.controller.invalidate('active-leaf-change');
       this.scheduleRefresh();
     }));
@@ -579,6 +621,7 @@ class NativeWordPressPlugin extends Plugin {
     this.articleModal?.close();
     const ownerWindow = this.app.workspace.containerEl?.ownerDocument?.defaultView;
     const { vault, workspace } = this.app;
+    const getSelectionContext = () => ({ file: workspace.getActiveFile(), leaf: workspace.activeLeaf });
     const adapter = vault.adapter;
     const root = typeof FileSystemAdapter === 'function' && adapter instanceof FileSystemAdapter
       ? adapter.getBasePath?.() : null;
@@ -586,6 +629,20 @@ class NativeWordPressPlugin extends Plugin {
       unassociated,
       notePath: workspace.getActiveFile()?.path ?? '',
       text: key => this.text(key),
+      siteLabel: safeSiteUrl(this.settings.siteUrl),
+      getSelectionContext,
+      openLinkedNote: async (notePath, stillCurrent) => {
+        const file = vault.getAbstractFileByPath(notePath);
+        if (!(file instanceof TFile)) return false;
+        const existing = workspace.getLeavesOfType('markdown').find(leaf => leaf.view.file === file);
+        const leaf = existing ?? workspace.getLeaf(false);
+        if (!existing) await leaf.openFile(file, { active: false });
+        if (!stillCurrent() || this.articleModal !== modal) return false;
+        workspace.setActiveLeaf(leaf);
+        if (workspace.getActiveFile() !== file) return false;
+        this.openArticleCheck(true);
+        return true;
+      },
       chooseNote: typeof FuzzySuggestModal === 'function' ? selected => {
         const picker = new class extends FuzzySuggestModal {
           getItems() { return vault.getMarkdownFiles(); }
@@ -612,7 +669,7 @@ class NativeWordPressPlugin extends Plugin {
         isOwnerCurrent: owner => this.app.workspace.containerEl?.ownerDocument?.defaultView === owner,
         getSettings: () => this.settings,
         getSecret: reference => this.app.secretStorage?.getSecret(reference) ?? null,
-        getSelectionContext: () => ({ file: this.app.workspace.getActiveFile(), leaf: this.app.workspace.activeLeaf }),
+        getSelectionContext,
       }),
       onClosed: closed => { if (this.articleModal === closed) this.articleModal = null; },
     });

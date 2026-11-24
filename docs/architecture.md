@@ -37,8 +37,8 @@ the article container. The optional layout is applied to the frame only.
 
 The built-in fallback explains unsupported themes or blocks. The same
 original receipt qualifies an explicit publication in both display modes.
-The classic projection covers the work title, body and verified image
-captions. External renderers and automatic updates in an open site preview
+The classic projection shows the work title and body with the original
+image attributes. External renderers and automatic updates in an open site preview
 remain unimplemented. The [custom single-post example](../wordpress/README.md#custom-single-post-template)
 uses WordPress blocks for article structure. The [Vault CSS example](../README.md#local-preview-css)
 uses the existing local article wrapper for background, width and border.

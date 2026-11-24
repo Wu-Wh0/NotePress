@@ -139,6 +139,9 @@ test('selected article commands open a native modal, refuse an unavailable owner
   assert.equal(modal.runtime.snapshot().status, 'unavailable');
   assert.equal(secretReads, 0);
   listeners.workspace['active-leaf-change']();
+  assert.equal(modal.runtime.snapshot().status, 'unavailable');
+  app.workspace.activeLeaf = {};
+  listeners.workspace['active-leaf-change']();
   assert.equal(modal.runtime.snapshot().status, 'stale');
   await plugin.updateLocale('en');
   assert.equal(plugin.commands.find(item => item.id === 'select-paired-article').name, 'Select article and check');
@@ -195,6 +198,7 @@ test('selected article host injects reader trust without borrowing recovery clie
     },
   });
   await plugin.onload();
+  plugin.getPairedDataDirectory = async () => path.join(__dirname, 'fixtures', 'empty-association-directory');
   const selectedNote = new FakeTFile('different.md');
   app.workspace.getActiveFile = () => selectedNote;
   plugin.commands.find(command => command.id === 'select-paired-article').callback();
@@ -202,8 +206,7 @@ test('selected article host injects reader trust without borrowing recovery clie
   await new Promise(resolve => setImmediate(resolve));
   const row = modal.bodyEl.children.find(element => element.tagName === 'details').children
     .find(element => element.className === 'notepress-article-results').children[0];
-  row.click();
-  await new Promise(resolve => setImmediate(resolve));
+  await row.listeners.click();
   assert.deepEqual(calls, [['changes', 41], ['work', 41]]);
   assert.equal(options.trustedCa.toString(), 'SYNTHETIC_CA');
   assert.equal(modal.runtime.snapshot().status, 'checked');

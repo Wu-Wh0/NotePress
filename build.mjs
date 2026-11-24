@@ -10,7 +10,7 @@ const PRODUCT_ENTRY = path.join(ROOT, 'src', 'main.js');
 const DEFAULT_OUTPUT = path.join(DIST_ROOT, 'notepress');
 const EXPECTED = Object.freeze({
   packageName: 'obsidian-notepress',
-  packageVersion: '0.3.4',
+  packageVersion: '0.3.5',
   pluginId: 'notepress',
   pluginName: 'NotePress',
   minAppVersion: '1.11.4',

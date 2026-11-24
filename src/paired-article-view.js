@@ -38,12 +38,17 @@ function safePreviewCss(css) {
 
 function createPairedArticleView(Modal) {
   return class PairedArticleView extends Modal {
-    constructor(app, { createRuntime, text, onClosed, chooseNote, unassociated = false, notePath = '' }) {
+    constructor(app, { createRuntime, text, onClosed, chooseNote, openLinkedNote, getSelectionContext, siteLabel,
+      unassociated = false, notePath = '' }) {
       super(app);
       this.createRuntime = createRuntime;
       this.text = text;
       this.onClosed = onClosed;
       this.chooseNote = chooseNote;
+      this.openLinkedNote = openLinkedNote;
+      this.getSelectionContext = getSelectionContext;
+      this.selectionContext = getSelectionContext?.();
+      this.siteLabel = siteLabel;
       this.unassociated = unassociated;
       this.notePath = notePath;
       this.targetPath = notePath;
@@ -60,6 +65,7 @@ function createPairedArticleView(Modal) {
       this.listOpen = !this.unassociated;
       this.runtime = this.createRuntime();
       this.contentEl.classList?.add('notepress-article');
+      this.modalEl?.classList.add('notepress-article-modal');
       this.headingEl = this.contentEl.createEl('h2', { text: this.text('article.title') });
       this.statusEl = this.contentEl.createEl('p', { cls: 'notepress-article-status',
         attr: { role: 'status', tabindex: '-1' } });
@@ -85,6 +91,48 @@ function createPairedArticleView(Modal) {
       if (this.opened) this.render();
     }
 
+    activeContextChanged() {
+      const context = this.getSelectionContext();
+      const previous = this.selectionContext;
+      if (context.leaf === previous.leaf && context.file === previous.file) return;
+      this.selectionContext = context;
+      if (this.linkedNavigation) {
+        this.linkedNavigation.contextChanged = true;
+        if (context.leaf !== this.linkedNavigation.leaf || context.file?.path !== this.linkedNavigation.notePath) {
+          this.linkedNavigation.focusChanged = true;
+        }
+      } else this.invalidate();
+    }
+
+    async navigateLinkedNote(state) {
+      const revision = this.revision;
+      const { notePath } = state.binding;
+      const navigation = { leaf: this.getSelectionContext().leaf, notePath };
+      this.linkedNavigation = navigation;
+      const current = () => this.opened && this.revision === revision;
+      let opened;
+      try {
+        opened = await this.openLinkedNote(notePath, () => {
+          if (!current()) return false;
+          this.activeContextChanged();
+          return !navigation.focusChanged;
+        });
+      } catch {
+        opened = false;
+      } finally {
+        this.linkedNavigation = null;
+      }
+      if (opened || !current()) return;
+      if (navigation.contextChanged) {
+        this.runtime.invalidate();
+        await this.runtime.listPage(state.page);
+        if (!current()) return;
+        const item = this.runtime.snapshot().items.find(item => item.id === state.selected?.id);
+        if (item && this.runtime.select(item)) await this.runtime.checkSelected(state.binding);
+      }
+      if (current() && this.runtime.snapshot().importStatus === 'open-linked-note') this.navigationFailed = true;
+    }
+
     async execute(action, checkingSelection = false, busyLabel = 'article.loading') {
       if (!this.opened || (this.running && !(checkingSelection && this.checkingSelection))) return;
       const revision = this.revision;
@@ -95,6 +143,7 @@ function createPairedArticleView(Modal) {
       this.checkingSelection = checkingSelection;
       this.busyLabel = busyLabel;
       this.failed = false;
+      this.navigationFailed = false;
       try {
         const pending = Promise.resolve(action());
         pending.catch(() => {});
@@ -133,6 +182,7 @@ function createPairedArticleView(Modal) {
       if (state.author) status = `article.author-${state.author.status}`;
       if (state.author?.handbackVerified) status = 'article.author-preview-after-save';
       if (this.failed) status = 'article.action-failed';
+      if (this.navigationFailed) status = 'article.import-open-linked-note-failed';
       if (busy) status = this.busyLabel;
       const message = this.text(status);
       if (this.statusEl.textContent !== message) this.statusEl.textContent = message;
@@ -150,9 +200,9 @@ function createPairedArticleView(Modal) {
       if (!busy && !state.items.length && !state.binding && (this.failed || state.status !== 'listed')) {
         button(this.text('article.retry'), () => this.openArticle(), false, { primary: true });
       }
-      if (state.selected) {
+      if (state.selected && !state.binding) {
         content.createEl('p', { text: `${this.text('article.selectedPost')} ${state.selected.id} · ${state.selected.title}` });
-        if (!busy && !state.result) button(this.text('article.check'), () => this.runtime.checkSelected(), false,
+        if (!busy && !state.result && !state.importStatus) button(this.text('article.check'), () => this.runtime.checkSelected(), false,
           { primary: true, selection: true });
       }
       if (state.result) {
@@ -241,13 +291,15 @@ function createPairedArticleView(Modal) {
       }
       if (state.status === 'remote') perform('confirm-adopt', 'adopt');
       if (!state.preview && state.localBody !== undefined && ['aligned', 'saved', 'adopted', 'expired'].includes(state.status)) {
-        perform('request-preview', 'preview');
+        createButton(actions, text('request-preview'), () => this.runtime.authorAction('preview', state), false,
+          { primary: true, busyLabel: 'article.author-preview-loading' });
       }
       if (state.version && ['aligned', 'saved', 'adopted', 'expired', 'preview', 'local',
         'unsupported-image', 'unsupported-body', 'upload-forbidden'].includes(state.status)) {
         const display = content.createEl('div', { cls: 'notepress-article-actions' });
         const previewButton = (key, mode) => createButton(display, text(key),
-          () => this.runtime.authorAction('preview', state, mode));
+          () => this.runtime.authorAction('preview', state, mode), false,
+          { busyLabel: 'article.author-preview-loading' });
         if (state.preview || ['local', 'unsupported-image', 'unsupported-body', 'upload-forbidden'].includes(state.status)) {
           previewButton('builtin-mode', 'builtin');
         }
@@ -260,22 +312,24 @@ function createPairedArticleView(Modal) {
         let document = previewDocument(content.ownerDocument, preview);
         const localFallback = !document && preview.mode === 'theme';
         if (localFallback) document = previewDocument(content.ownerDocument, { ...preview, mode: 'builtin' });
-        content.createEl('h3', { text: `${state.version.title} · #${state.version.post} · r${state.version.revision}`,
+        content.createEl('h3', { text: text('work-preview'),
           cls: 'notepress-article-review-target', attr: { tabindex: '-1' } });
         if (state.status !== 'preview') content.createEl('p', { text: text('saved-version-only') });
-        const notice = localFallback ? text('invalid-theme') :
-          requestedTheme ? preview.notice ?? text('older-server') : text('builtin-mode');
+        const mode = text(!localFallback && preview.mode === 'theme' ? 'theme-mode' : 'builtin-mode');
+        const explanation = localFallback ? text('invalid-theme') :
+          requestedTheme ? preview.notice ?? text('older-server') : '';
+        const notice = [mode, explanation].filter(Boolean).join(' · ');
         content.createEl('p', { text: notice });
         if (document) {
           const frame = content.createEl('iframe', { cls: 'notepress-author-preview',
-            attr: { title: text('preview'), sandbox: '', referrerpolicy: 'no-referrer' } });
+            attr: { title: text('work-draft'), sandbox: '', referrerpolicy: 'no-referrer' } });
           const publish = state.status === 'preview' && createButton(content, text('confirm-publish'),
-            () => this.runtime.authorAction('publish', state), true, { primary: true, busyLabel: 'article.author-publishing' });
+            () => this.runtime.authorAction('publish', state), true, { busyLabel: 'article.author-publishing' });
           frame.addEventListener('load', () => {
             if (publish && this.opened && !this.running && this.runtime.snapshot().author === state) publish.disabled = false;
           }, { once: true });
           frame.srcdoc = document;
-        }
+        } else content.createEl('p', { text: text('preview-failed') });
       }
       if (state.recoverable) perform('recover-operation', 'recover');
       if (state.status === 'upload-pending') {
@@ -288,13 +342,20 @@ function createPairedArticleView(Modal) {
       const paragraph = text => content.createEl('p', { text });
       if (state.binding) {
         const { site, post, title, notePath, revision } = state.binding;
-        paragraph(`${label('binding')} ${title || `#${post}`} · #${post} · ${notePath} · ${label('version')} ${revision}`);
+        paragraph(`${this.text('article.author-work-draft')} · ${state.author?.version?.title ?? (title || `#${post}`)} · #${post} · r${state.author?.version?.revision ?? revision}`);
+        paragraph(`${label('local-note')} · ${notePath}`);
         const details = content.createEl('details');
-        details.createEl('summary', { text: label('site') });
+        details.createEl('summary', { text: this.siteLabel && state.author?.status !== 'identity-changed' ?
+          `${label('linked-site')} · ${this.siteLabel}` : label('site') });
         details.createEl('code', { text: site });
         if (!state.matched && state.binding.localBody !== state.binding.remoteBody) paragraph(label('pending-at-import'));
-        if (this.unassociated && !busy) button(label('check-binding'), () => this.runtime.checkBinding(),
-          notePath !== this.notePath);
+        if (state.importStatus === 'open-linked-note' && this.openLinkedNote) {
+          button(label('open-linked-note'), () => this.navigateLinkedNote(state), false, { primary: true });
+        } else if (!busy && notePath === this.notePath && (!state.author ||
+            ['failed', 'unavailable', 'permission-denied', 'not-found', 'invalid-response',
+              'changed', 'identity-changed', 'storage-unavailable', 'unsupported-note', 'busy'].includes(state.author.status))) {
+          button(label('check-binding'), () => this.runtime.checkBinding(), false, { primary: true });
+        }
       }
       if (state.matched) {
         const { pending, localChanged, remoteChanged } = state.matched;

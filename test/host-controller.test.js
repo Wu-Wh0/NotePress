@@ -23,7 +23,8 @@ function references(source) {
   }));
 }
 
-function fixture({ source = '正文', files = {}, publisherHooks = {}, store = null, maxImageBytes, maxTotalImageBytes, readOnly } = {}) {
+function fixture({ source = '正文', files = {}, publisherHooks = {}, store = null, maxImageBytes, maxTotalImageBytes,
+  readOnly, attachmentFolder, getImportedImageChecks } = {}) {
   const note = new FakeTFile('notes/post.md');
   const settings = { siteUrl: 'https://blog.example', username: 'writer', secretRef: 'wp-password' };
   const counters = { reads: [], resolves: [], objectUrls: 0, revoked: [], probe: 0, publish: 0, checkStatus: 0 };
@@ -39,6 +40,8 @@ function fixture({ source = '正文', files = {}, publisherHooks = {}, store = n
     getSelectedFile: () => state.selected,
     isFile: (file) => file instanceof FakeTFile,
     readSource: async () => state.source,
+    getAttachmentFolderPath: () => attachmentFolder,
+    getImportedImageChecks,
     resolveImage: async (path, notePath) => {
       counters.resolves.push([path, notePath]);
       if (path.includes('/')) return fileMap.get(path.startsWith('./') ? `notes/${path.slice(2)}` : `notes/${path}`) || fileMap.get(path);
@@ -172,7 +175,61 @@ test('basename-only image references fail closed when the native resolver cannot
 
   assert.equal(preview.status, 'warning');
   assert.deepEqual(preview.issues.map(({ code }) => code), ['ambiguous_image']);
+  assert.deepEqual(preview.imageIssues, [{ code: 'ambiguous_image', reference: 'cover.png', candidate: 'notes/cover.png' }]);
   assert.deepEqual(f.counters.reads, []);
+});
+
+test('note-relative image references use the sibling while normal pasted basenames use the configured folder', async () => {
+  const f = fixture({ readOnly: true, attachmentFolder: './Assets',
+    source: '![imported](./cover.png) ![paste](Pasted%20image.png)',
+    files: { 'notes/cover.png': 'import', 'notes/Assets/Pasted%20image.png': 'paste' } });
+  const pasted = f.fileMap.get('notes/Assets/Pasted%20image.png');
+  f.fileMap.set('notes/Pasted%20image.png', pasted);
+  assert.equal((await f.controller.refresh()).status, 'ready');
+  assert.deepEqual(f.counters.reads, ['notes/cover.png', 'notes/Assets/Pasted%20image.png']);
+});
+
+test('legacy imported basenames need the exact candidate and the recorded bytes', async () => {
+  const crypto = require('node:crypto');
+  const reference = `notepress-${'a'.repeat(16)}-41-5-${'b'.repeat(64)}.png`;
+  const expected = `notes/${reference}`;
+  const digest = crypto.createHash('sha256').update('original').digest('hex');
+  let unique = true;
+  const f = fixture({ readOnly: true, attachmentFolder: './Assets', source: `![imported](${reference})`,
+    files: { [expected]: 'original' },
+    getImportedImageChecks: async notePath => {
+      assert.equal(notePath, 'notes/post.md');
+      return new Map([[reference, file => unique && file?.path === expected ? digest : null]]);
+    } });
+  assert.equal((await f.controller.refresh()).status, 'ready');
+  f.fileMap.get(expected).bytes = Buffer.from('modified');
+  assert.deepEqual((await f.controller.refresh()).imageIssues.map(issue => issue.code), ['ambiguous_image']);
+  unique = false;
+  const reads = f.counters.reads.length;
+  assert.deepEqual((await f.controller.refresh()).imageIssues.map(issue => issue.code), ['ambiguous_image']);
+  assert.equal(f.counters.reads.length, reads);
+  f.fileMap.delete(expected);
+  assert.deepEqual((await f.controller.refresh()).imageIssues.map(issue => issue.code), ['missing_image']);
+});
+
+test('the same image can be previewed after specifying its Vault-relative path outside the attachment folder', async () => {
+  const f = fixture({
+    source: '![wide](cover.png)\n![marker](marker.png)\n![wide](cover.png)',
+    files: { 'notes/cover.png': Buffer.from('wide'), 'notes/marker.png': Buffer.from('marker') },
+    readOnly: true,
+  });
+  const before = await f.controller.refresh();
+  assert.equal(before.status, 'warning');
+  assert.deepEqual(f.counters.reads, []);
+  assert.deepEqual(before.imageIssues.map(issue => issue.candidate),
+    ['notes/cover.png', 'notes/marker.png', 'notes/cover.png']);
+  f.state.source = f.state.source.replaceAll('](cover.png)', '](notes/cover.png)')
+    .replace('](marker.png)', '](notes/marker.png)');
+  const after = await f.controller.refresh();
+  assert.equal(after.status, 'ready');
+  assert.deepEqual(after.imageIssues, []);
+  assert.ok(f.counters.reads.every(path => path === 'notes/cover.png' || path === 'notes/marker.png'));
+  assert.equal(after.canPublish, false);
 });
 
 test('image reads are bounded before bytes are loaded', async () => {

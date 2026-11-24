@@ -68,6 +68,8 @@ $request_preview = static function ($headers, $payload, $status, $use_theme = tr
     return json_decode(wp_remote_retrieve_body($reply), true, 64, JSON_THROW_ON_ERROR);
 };
 $built_in = $request_preview($author, $binding, 200, false);
+$body_tag = '<body tabindex="0">';
+$built_in_body = substr(strstr($built_in['document'], $body_tag), strlen($body_tag), -strlen('</body></html>'));
 $application = \WP_Application_Passwords::create_new_application_password($actors['owner'], ['name' => $run]);
 verify(!is_wp_error($application), 'synthetic_application_password');
 $desktop = $request_preview(['Authorization' => 'Basic ' .
@@ -76,7 +78,7 @@ $stock = $request_preview($author, $binding, 200);
 verify($desktop['display_mode'] === 'theme' && $desktop['document'] === $stock['document'] &&
     $desktop['preview']['claims']['html_hash'] === $built_in['preview']['claims']['html_hash'],
     'application_password_theme_uses_same_bound_render_and_original_receipt_html');
-$stock_body = strstr($stock['document'], '<body>');
+$stock_body = strstr($stock['document'], $body_tag);
 verify($stock['document'] !== $built_in['document'] && !isset($built_in['display_notice']) &&
     str_contains($stock['display_notice'], '仅文章区') &&
     str_contains($stock['document'], '<h1 class="wp-block-post-title">TESTONLY working title</h1>') &&
@@ -157,7 +159,8 @@ if (wp_get_theme('Wh0-0_theme')->exists()) {
         $classic = $request_preview($author, $binding, 200);
         verify($classic['display_mode'] === 'theme' && str_contains($classic['display_notice'], '活动经典主题预览') &&
             str_contains($classic['document'], '<header class="reading-heading"><h1 class="article-title">TESTONLY working title</h1>') &&
-            str_contains($classic['document'], '<figcaption class="wp-element-caption">TESTONLY approved caption</figcaption>') &&
+            !str_contains($classic['document'], 'TESTONLY approved caption') &&
+            str_contains($classic['document'], '<div class="article-body">' . $built_in_body . '</div>') &&
             !str_contains($classic['document'], 'TESTONLY native body') &&
             $classic['preview']['claims']['html_hash'] === $built_in['preview']['claims']['html_hash'] &&
             $classic['preview']['configuration'] === $built_in['preview']['configuration'] &&

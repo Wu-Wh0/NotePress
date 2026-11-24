@@ -67,14 +67,19 @@ function editor(options = {}) {
   const element = (name) => {
     if (!elements.has(name)) elements.set(name, {
       value: '', checked: false, disabled: false, hidden: true, textContent: '', listeners: new Map(),
+      open: false, focused: false,
       addEventListener(type, callback) { this.listeners.set(type, callback); },
       setAttribute(name, value) { this[name] = value; },
       removeAttribute(name) { delete this[name]; },
+      showModal() { this.open = true; },
+      close() { this.open = false; this.listeners.get('close')?.(); },
+      getClientRects() { return this.hidden ? [] : [{}]; },
+      focus() { this.focused = true; },
     });
     return elements.get(name);
   };
   const into = (value) => vm.runInContext(`JSON.parse(${JSON.stringify(JSON.stringify(value))})`, context);
-  const response = (value, ok = true) => ({ ok, json: async () => into(value) });
+  const response = (value, ok = true, status = ok ? 200 : 400) => ({ ok, status, json: async () => into(value) });
   const prepare = async (body) => ({
     schema: 'np-work-preparation-v1', request: { ...body, schema: 'np-work-request-v1', expected_content_digest: digest },
     request_hash: requestHash, write_authorized: false,
@@ -140,7 +145,7 @@ function editor(options = {}) {
         response({ code: 'notepress_pending' }, false);
       if (route === 'preview') {
         const input = JSON.parse(request.body);
-        return response(await options.preview(input));
+        return options.previewResponse ? options.previewResponse(input, response) : response(await options.preview(input));
       }
       if (route === 'work' && request.method === 'PUT') {
         if (options.write) return options.write(JSON.parse(request.body), response);
@@ -617,13 +622,52 @@ test('active theme preview refreshes the same reviewed binding and expires norma
   assert.match(client.element('preview-frame').srcdoc, /Theme revision 2/);
   assert.equal(client.element('preview-frame').sandbox, '');
   assert.match(client.element('preview-status').textContent, /活动区块主题预览/);
+  client.element('preview-theme').checked = false;
+  assert.match(client.element('preview-status').textContent, /当前显示：活动区块主题预览/);
+  await client.click('preview-open');
+  assert.equal(client.element('preview-reader').open, true);
+  assert.equal(client.element('reader-frame').srcdoc, client.element('preview-frame').srcdoc);
+  assert.equal(client.element('reader-heading').textContent, client.element('preview-status').textContent);
+  client.element('preview-reader').close();
+  assert.equal(client.element('reader-frame').srcdoc, undefined);
+  assert.equal(client.element('preview-open').focused, true);
   assert.equal(client.element('author-publish').disabled, false);
   assert.equal(targets(client).length, 0);
+  await client.click('preview-open');
   const [expiry] = client.timers.values();
   expiry.callback();
+  assert.equal(client.element('preview-reader').open, false);
+  assert.equal(client.element('preview-open').hidden, true);
+  assert.equal(client.element('work-preview-heading').focused, true);
   assert.equal(client.element('preview-frame').hidden, true);
   assert.equal(client.element('author-publish').disabled, true);
   assert.match(client.element('preview-status').textContent, /预览已过期/);
+});
+
+test('a preview failure prompts a retry of the same work without qualifying publication', async () => {
+  let attempts = 0;
+  const client = editor({ previewResponse: (request, response) => {
+    if (++attempts === 1) return response({ code: 'notepress_snapshot_media_missing_or_outside' }, false, 422);
+    if (attempts === 2) return response({ code: 'notepress_render_timeout' }, false, 422);
+    return response({ schema: 'np-http-preview-v1', document_version: 'np-preview-document-v1',
+      document: '<p>Confirmed work draft</p>', write_authorized: false,
+      preview: { write_authorized: false, receipt: 'TESTONLY', claims: {
+        ...request, expires_at: Math.floor(Date.now() / 1000) + 300,
+      } } });
+  } });
+  await client.ready();
+  await client.click('preview-check');
+  assert.match(client.element('preview-status').textContent, /无法读取引用图片/);
+  assert.equal(client.element('author-publish').disabled, true);
+  assert.equal(client.element('preview-check').disabled, false);
+  await client.click('preview-check');
+  assert.match(client.element('preview-status').textContent, /预览渲染超时/);
+  assert.equal(client.element('author-publish').disabled, true);
+  await client.click('preview-check');
+  assert.match(client.element('preview-status').textContent, /内置预览/);
+  assert.equal(client.element('preview-frame').hidden, false);
+  assert.equal(new Set(client.calls.filter(({ url }) => url.endsWith('/preview')).map(({ request }) => request.body)).size, 1);
+  assert.equal(targets(client).length, 0);
 });
 
 test('corrupt journal and cross-tab notification cannot clear pending data or retain old eligibility', async () => {

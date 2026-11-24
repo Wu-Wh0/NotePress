@@ -417,6 +417,7 @@ function references($html, $uploads) {
     $references = [];
     $pictures = [];
     $missing_srcset = [];
+    $core_can_add_srcset = preg_match('~<img\s[^>]*wp-image-[0-9]+[^>]*>~i', $html) !== 0;
     foreach ($expected as $image) {
         if ($image['tag'] !== 'IMG') {
             continue;
@@ -431,7 +432,7 @@ function references($html, $uploads) {
             fail('snapshot_image_identity');
         }
         $id = $ids ? integer($ids[0]) : identify(url_relative($urls[0], $uploads));
-        if ($image['srcset'] === null) {
+        if ($image['srcset'] === null && $core_can_add_srcset) {
             $missing_srcset[$id] = true;
         }
         foreach ($urls as $url) {

@@ -34,6 +34,50 @@ class Modal {
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
+test('linked note navigation retains the selected article after a missing note or interrupted focus', async () => {
+  const View = createPairedArticleView(Modal);
+  const selected = { id: 41, title: 'Selected work', status: 'draft' };
+  const binding = { post: 41, site: 'site', notePath: 'linked.md', revision: 2, actor: 23 };
+  let context = { file: { path: 'source.md' }, leaf: {} };
+  const linked = { selected, binding, importStatus: 'open-linked-note' };
+  let state = linked;
+  let interrupt = false;
+  const calls = [];
+  const view = new View({}, {
+    text: key => key, onClosed() {}, getSelectionContext: () => context,
+    openLinkedNote: async (path, stillCurrent) => {
+      assert.equal(path, binding.notePath);
+      if (interrupt) {
+        context = { file: { path: 'other.md' }, leaf: {} };
+        view.activeContextChanged();
+        assert.equal(stillCurrent(), false);
+      }
+      return false;
+    },
+    createRuntime: () => ({
+      snapshot: () => ({ status: 'checked', page: 1, items: [selected], unavailableImages: [], ...state }),
+      invalidate() { calls.push('invalidate'); state = {}; },
+      async listPage() { calls.push('list'); },
+      select(item) { assert.equal(item, selected); return true; },
+      async checkSelected(expected) { assert.equal(expected, binding); calls.push('check'); state = linked; },
+    }),
+  });
+  view.open();
+  await settle();
+  const openLinkedNote = () => view.contentEl.descendants().find(child =>
+    child.tag === 'button' && child.text === 'article.import-open-linked-note');
+  await openLinkedNote().click();
+  assert.equal(view.statusEl.text, 'article.import-open-linked-note-failed');
+  assert.equal(view.runtime.snapshot().selected, selected);
+  assert.deepEqual(calls, ['list']);
+  interrupt = true;
+  await openLinkedNote().click();
+  assert.equal(view.statusEl.text, 'article.import-open-linked-note-failed');
+  assert.equal(view.runtime.snapshot().selected, selected);
+  assert.ok(!openLinkedNote().disabled);
+  assert.deepEqual(calls, ['list', 'invalidate', 'list', 'check']);
+});
+
 function fixture() {
   const calls = [];
   const behavior = {};
