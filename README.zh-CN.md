@@ -2,15 +2,19 @@
 
 [English](README.md) | 简体中文
 
-在 Obsidian 中写作、本地预览，再发布到自己的 WordPress 博客。
+在 Obsidian 中写作，分别预览本地笔记和已保存的 WordPress 工作稿，确认后发布到原文章。
 
-已发布的 **0.2.0** 是一个 Obsidian 桌面插件，通过 WordPress 原生 HTTPS REST API 发布文章。你点击发布，才会上传当前文章及其引用的本地图片；编辑和预览不会上传内容。此版本不需要额外安装 WordPress 插件、独立运行时，也不需要切到浏览器再次批准。
+**稳定配对版 0.3.5** 由 Obsidian 桌面插件和 WordPress 插件组成。导入并关联 Markdown 工作稿，在 Obsidian 粘贴截图，核对改动后交回。发布前可以在两端预览已保存的工作稿。
 
-> 安装请以 [Releases 中已发布的版本](https://github.com/Wu-Wh0/NotePress/releases)为准。仓库当前为私有，源码和发行下载仅对有权 GitHub 账号开放。NotePress 0.2.0 使用新 ID `notepress`。如果已安装 0.1.0（`wordpress-publisher`），请先阅读迁移说明。
+- [Obsidian 安装包](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/notepress.zip)
+- [WordPress 安装包](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/notepress-wordpress.zip)
+- [SHA-256 校验清单](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/SHA256SUMS.txt)与[发行说明](https://github.com/Wu-Wh0/NotePress/releases/tag/0.3.5)
 
-配对版由 WordPress 和桌面 Obsidian 两个插件组成，共享 Markdown 工作稿。安装双包和日常用法见[配对版](#配对版)。下方单向发布与迁移说明适用于 0.2.0。
+按[安装两个插件](#安装两个插件)和[写作与发布](#写作与发布)开始使用。GitHub 下载可能需要登录。
 
-[配对版](#配对版) · [0.2.0 安装](#安装) · [首次发布](#首次发布) · [从 0.1.0 升级](#从-010-升级) · [支持的内容](#支持的内容)
+## 旧版单向发布与迁移
+
+0.2.0 使用 Obsidian 桌面插件和 WordPress 原生 HTTPS REST API 单向发布。以下安装及发布步骤适用于该版本。已有安装可参考[从 0.1.0 升级](#从-010-升级)，或[安装两个插件](#安装两个插件)中的 0.2.0 升级说明。
 
 ## 能做什么
 
