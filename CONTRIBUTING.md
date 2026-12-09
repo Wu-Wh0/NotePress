@@ -2,7 +2,7 @@
 
 This repository develops paired NotePress plugins for WordPress and desktop Obsidian, with a single-author workflow. Paired releases start at 0.3.0 and include shared drafts, controlled writes, an author editing interface, restricted preview, same-post publishing, media and operation recovery. The 0.2.0 release remains available for the one-way Obsidian workflow.
 
-The desktop plugin supports article import and association, guarded handback, remote preview and qualified same-ID publication. It can recover the original result of an uncertain write. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository is currently private. The repository owner reviews contributions.
+The desktop plugin supports article import and association, guarded handback, remote preview and qualified same-ID publication. It can recover the original result of an uncertain write. Start with the [architecture](docs/architecture.md) for module and data ownership, and the [protocol](docs/protocol.md) for implemented behavior and limits. The repository owner reviews contributions.
 
 ## Ground rules
 
@@ -20,7 +20,7 @@ npm run build
 npm run build:wordpress
 ```
 
-Install dependencies separately on each operating system. Tests need Git, OpenSSL and a Node.js version with `node:test`. `OPENSSL_BIN` and `WORDPRESS_TEST_SCRATCH` can select the OpenSSL binary and transport fixture storage.
+Install dependencies separately on each operating system, including WSL and Windows; do not share `node_modules` across them. Tests need Git, OpenSSL and a Node.js version with `node:test`. `OPENSSL_BIN` and `WORDPRESS_TEST_SCRATCH` can select the OpenSSL binary and transport fixture storage.
 
 `npm run build` is intentionally strict: `package.json`, `package-lock.json`, `manifest.json`, `versions.json` and the pinned dependency versions must agree, and `build.mjs` carries the expected version constants. A version bump touches all of them.
 
@@ -50,8 +50,9 @@ answer a concrete gap rather than replace the documented contract.
 
 The two required `package` jobs keep their names for every PR. A nonempty
 documentation-only merge diff takes a lightweight patch check without dependency
-installation, tests or builds. The allowlist covers the two READMEs,
-CONTRIBUTING, SECURITY, Markdown under `docs/`, and Markdown issue/PR templates.
+installation, tests or builds. The allowlist covers the two root READMEs,
+`wordpress/README.md`, AGENTS, CONTRIBUTING, SECURITY, Markdown under `docs/`,
+and Markdown issue/PR templates.
 Unknown files, unavailable diff information and workflow changes run the full
 path. Packaged notices, WordPress `readme.txt`, dependencies and build inputs
 are product changes. Main pushes and manual runs use the full path when the
@@ -70,7 +71,7 @@ The Obsidian build includes `LICENSE` and appends bundled runtime licenses to `T
 2. Agree on the user-visible result, the relevant entry point and how to tell the work is complete. Small fixes can use the task conversation. Features, protocol changes and architecture changes also need a clear data boundary and acceptance examples before implementation.
 3. Use the simplest implementation that satisfies those examples. When handing off work, give the implementation owner the baseline, expected result, edit scope and verification. Keep one writer per checkout. Add an independent review when the risk calls for a separate judgment.
 
-Keep shared usage in the README, module and data ownership in [architecture](docs/architecture.md), and interface contracts in [protocol](docs/protocol.md). Use an existing Issue or PR for shared decisions and verification results. The repository root is the source checkout. `Workspace/` holds private material, with `Workspace/CURRENT.md` as the local handoff when work spans sessions. `worktree/` is available for local Git worktrees managed by Git or the workspace host. Both directories are ignored. Shared commands and builds must work without them.
+Keep shared usage in the README, module and data ownership in [architecture](docs/architecture.md), and interface contracts in [protocol](docs/protocol.md). Use an existing Issue or PR for shared decisions and verification results. The repository root is the source checkout. Local private material and handoffs may live outside it; find the applicable handoff before resuming work and check its date and paths against the current checkout. If used inside a checkout, `Workspace/` and `worktree/` are ignored. Shared commands and builds must work without them.
 
 ## Pull requests
 

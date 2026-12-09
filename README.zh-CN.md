@@ -10,7 +10,7 @@
 - [WordPress 安装包](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/notepress-wordpress.zip)
 - [SHA-256 校验清单](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/SHA256SUMS.txt)与[发行说明](https://github.com/Wu-Wh0/NotePress/releases/tag/0.3.5)
 
-按[安装两个插件](#安装两个插件)和[写作与发布](#写作与发布)开始使用。GitHub 下载可能需要登录。
+按[安装两个插件](#安装两个插件)和[写作与发布](#写作与发布)开始使用。
 
 ## 旧版单向发布与迁移
 
@@ -38,13 +38,13 @@
 
 ### 手动安装
 
-1. 使用有权 GitHub 账号登录，从 NotePress [发布页](https://github.com/Wu-Wh0/NotePress/releases)下载 `notepress.zip`，或分别下载 `main.js`、`manifest.json`、`styles.css`。
+1. 从 [0.2.0 发布页](https://github.com/Wu-Wh0/NotePress/releases/tag/0.2.0)下载 `notepress.zip`，或分别下载该版本的 `main.js`、`manifest.json`、`styles.css`。
 2. 将三个文件直接放到 `<Vault>/.obsidian/plugins/notepress/`，解压后不要多套一层文件夹。若使用自定义 Obsidian 配置目录，请用该目录替换 `.obsidian`。
 3. 重启 Obsidian，在「设置 → 第三方插件」中启用 NotePress。
 
 ### 已发布插件的可选 BRAT 安装
 
-如果已使用 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，仓库填写 `Wu-Wh0/NotePress`。BRAT 下载同样受私有仓库访问权限限制；无法访问时使用手动安装。不要将 GitHub token 填进 NotePress 设置。BRAT 是可选工具，不是配对产品的使用前提。升级前阅读发布说明，0.1.0 先迁移，不要同时启用两个版本。
+如果已使用 [BRAT](https://github.com/TfTHacker/obsidian42-brat)，仓库填写 `Wu-Wh0/NotePress`。BRAT 可能提供更新版本；升级前请阅读对应发行说明和配对要求。不要将 GitHub token 填进 NotePress 设置。BRAT 是可选工具，不是配对产品的使用前提。0.1.0 先迁移，不要同时启用两个版本。
 
 ## 首次发布
 
