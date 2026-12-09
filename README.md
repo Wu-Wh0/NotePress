@@ -10,7 +10,7 @@ Write in Obsidian, preview the local note and the saved WordPress work draft, an
 - [WordPress ZIP](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/notepress-wordpress.zip)
 - [SHA-256 checksums](https://github.com/Wu-Wh0/NotePress/releases/download/0.3.5/SHA256SUMS.txt) and [release notes](https://github.com/Wu-Wh0/NotePress/releases/tag/0.3.5)
 
-Follow [Install both plugins](#install-both-plugins) and [Write and publish](#write-and-publish). GitHub may require sign-in to download release assets.
+Follow [Install both plugins](#install-both-plugins) and [Write and publish](#write-and-publish).
 
 ## Legacy one-way publishing and migration
 
@@ -38,13 +38,13 @@ The plugin is not currently listed in the Obsidian community marketplace.
 
 ### Manual installation
 
-1. Sign in with an authorized GitHub account and download `notepress.zip` from the NotePress [release](https://github.com/Wu-Wh0/NotePress/releases), or download `main.js`, `manifest.json`, and `styles.css` separately.
+1. Download `notepress.zip` from the [0.2.0 release](https://github.com/Wu-Wh0/NotePress/releases/tag/0.2.0), or download that release's `main.js`, `manifest.json`, and `styles.css` separately.
 2. Put those three files directly in `<vault>/.obsidian/plugins/notepress/`. Do not leave an extra nested directory after extracting the ZIP. If you use a custom Obsidian configuration directory, replace `.obsidian` with that directory.
 3. Restart Obsidian and enable NotePress in **Settings → Community plugins**.
 
 ### Optional BRAT installation for the released plugin
 
-If you already use [BRAT](https://github.com/TfTHacker/obsidian42-brat), the repository is `Wu-Wh0/NotePress`. Private repository access also applies to BRAT downloads; use manual installation if that access is unavailable. Never put a GitHub token in NotePress settings. BRAT is optional and is not a requirement for the paired product. Review release notes before upgrading, and migrate 0.1.0 first rather than enabling both copies.
+If you already use [BRAT](https://github.com/TfTHacker/obsidian42-brat), the repository is `Wu-Wh0/NotePress`. BRAT may offer a newer release; review its notes and paired requirements before upgrading. Never put a GitHub token in NotePress settings. BRAT is optional and is not a requirement for the paired product. Migrate 0.1.0 first rather than enabling both copies.
 
 ## First publish
 

@@ -96,7 +96,7 @@ blocks such as Shortcode or Query Loop from the template being previewed.
 Use the built-in preview when the site's layout needs unsupported blocks.
 Obsidian's Vault CSS is configured separately for [local preview](../README.md#local-preview-css).
 
-The candidate includes an internal PHP Markdown/MathML renderer with locked,
+The plugin includes an internal PHP Markdown/MathML renderer with locked,
 bundled dependencies and licenses. Controlled content, preview and publication
 services use this renderer; its presence does not authorize arbitrary writes.
 Discovery reports missing `intl`, `dom` or `mbstring` extensions.
